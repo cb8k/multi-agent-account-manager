@@ -211,7 +211,7 @@ impl SessionManager {
       self
         .send_muse_side_chat_with_tracking(
           target_key,
-          "叠号网关旁聊",
+          "Cekindo Lab网关旁聊",
           proxy_url.as_ref(),
           &cookie_header,
           prompt,
@@ -1335,10 +1335,10 @@ impl SessionManager {
           }
           let now_check = now_ms();
           let Some(host) = locked.remote_hosts.get(target_id) else {
-            return Err("目标电脑当前离线，请确认电脑端叠号已启动并连接同步".to_string());
+            return Err("目标电脑当前离线，请确认电脑端Cekindo Lab已启动并连接同步".to_string());
           };
           if now_check.saturating_sub(host.last_seen_ms) > 120_000 {
-            return Err("目标电脑心跳已超时，请确认电脑端叠号保持运行".to_string());
+            return Err("目标电脑心跳已超时，请确认电脑端Cekindo Lab保持运行".to_string());
           }
           if !host.remote_control_enabled {
             return Err("目标电脑尚未在设置中开启「允许远程控制」".to_string());
@@ -3182,10 +3182,10 @@ impl SessionManager {
           }
           let now_check = now_ms();
           let Some(host) = locked.remote_hosts.get(target_id) else {
-            return Err("目标电脑当前离线，请确认电脑端叠号已启动并连接同步".to_string());
+            return Err("目标电脑当前离线，请确认电脑端Cekindo Lab已启动并连接同步".to_string());
           };
           if now_check.saturating_sub(host.last_seen_ms) > 120_000 {
-            return Err("目标电脑心跳已超时，请确认电脑端叠号保持运行".to_string());
+            return Err("目标电脑心跳已超时，请确认电脑端Cekindo Lab保持运行".to_string());
           }
           if !host.remote_control_enabled {
             return Err("目标电脑尚未在设置中开启「允许远程控制」".to_string());

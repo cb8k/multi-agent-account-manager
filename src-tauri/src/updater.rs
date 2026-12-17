@@ -1032,7 +1032,7 @@ struct RemoteCommunityConfig {
 
 fn fallback_community_qr() -> CommunityQrInfo {
   CommunityQrInfo {
-    title: "加入「叠号」AI交流群".to_string(),
+    title: "加入「Cekindo Lab」AI交流群".to_string(),
     subtitle: "问题反馈 · 许愿新 AI 平台适配 · 交流多账号玩法".to_string(),
     qr_data_url: None,
     wechat_qr_data_url: None,

@@ -167,7 +167,7 @@ impl SessionManager {
           && crate::protocol_xiaodou::extract_xiaodou_session(&cookie_header).is_none())
     };
     if missing_auth {
-      return Err("该账号登录态缺失或已过期，请先在叠号中重新登录".to_string());
+      return Err("该账号登录态缺失或已过期，请先在Cekindo Lab中重新登录".to_string());
     }
 
     let outcome = tokio::select! {
