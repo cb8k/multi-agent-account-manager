@@ -15116,6 +15116,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                 placeholder="${isMobilePlatform(state.platform) ? t("输入消息，@ 点名…") : t("输入消息，输入 @ 可点名成员，输入 / 可调出提示词模板（Enter 发送，Shift+Enter 换行）")}"
               >${escapeHtml(draftVal)}</textarea>
             </div>
+            <button id="group-broadcast-direct-btn" class="btn group-send-btn" type="button" title="${tHtml("把输入内容分别发到每个 Muse 成员自己的主对话（主人指令），不走群聊转述")}" ${groupSending ? "disabled" : ""}>${tHtml("群发主聊")}</button>
             <button id="group-send-btn" class="btn primary group-send-btn" type="button" ${groupSending ? "disabled" : ""}>${groupSending ? t("发送中…") : t("发送")}</button>
           </div>
         </div>
@@ -18853,6 +18854,78 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#group-send-btn")?.addEventListener("click", () => {
     void submitGroupMessage();
+  });
+
+  // 群发主聊：把输入内容逐个发到每个 Muse 成员自己的主对话。
+  // 群聊消息会被包装成「多方讨论背景」转述，成员不认主人指令；
+  // 单聊协议发送落主会话（session=None），等同主人在主聊里直接说话。
+  const broadcastToDirectChats = async () => {
+    const gid = state.activeGroupId;
+    if (!gid || groupSending) return;
+    const raw = (groupDrafts[gid] ?? "").trim();
+    if (!raw) return;
+    const group = state.groupChats.find((g) => g.id === gid);
+    const seen = new Set<string>();
+    const targets = (group?.members ?? []).filter((m) => {
+      if (m.providerId !== "muse" || seen.has(m.uuid)) return false;
+      seen.add(m.uuid);
+      return !resolveMemberMeta(state, m).loggedOut;
+    });
+    if (targets.length === 0) {
+      snapshot.notice = t("群里没有已登录的 Muse 成员");
+      render();
+      return;
+    }
+    const names = targets.map((m) => resolveMemberMeta(state, m).alias).join("、");
+    if (
+      !window.confirm(
+        t("把这条消息分别发到 {0} 个 Muse 账号的主对话？\n{1}", String(targets.length), names)
+      )
+    ) {
+      return;
+    }
+    groupSending = true;
+    render();
+    const done: string[] = [];
+    const failed: string[] = [];
+    for (const m of targets) {
+      const alias = resolveMemberMeta(state, m).alias;
+      try {
+        snapshot = await invoke<ManagerSnapshot>("send_direct_message", {
+          providerId: m.providerId,
+          uuid: m.uuid,
+          content: raw,
+        });
+        done.push(alias);
+      } catch (err) {
+        failed.push(`${alias}（${String(err)}）`);
+      }
+      snapshot.notice = t(
+        "群发主聊 {0}/{1}：已发 {2}{3}",
+        String(done.length + failed.length),
+        String(targets.length),
+        done.join("、") || "—",
+        failed.length > 0 ? t("；失败 {0}", failed.join("、")) : ""
+      );
+      render();
+      // 逐个间隔发送，避免同 IP 瞬时多账号并发触发风控
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    if (failed.length === 0) {
+      groupDrafts[gid] = "";
+    }
+    groupSending = false;
+    snapshot.notice = t(
+      "群发主聊完成：成功 {0} 个{1}。回复在各账号单聊里看。",
+      String(done.length),
+      failed.length > 0 ? t("，失败 {0}", failed.join("、")) : ""
+    );
+    render();
+    restoreScrollPosition();
+  };
+
+  document.querySelector("#group-broadcast-direct-btn")?.addEventListener("click", () => {
+    void broadcastToDirectChats();
   });
 
   document.querySelector("#theme-toggle-btn")?.addEventListener("click", () => {
