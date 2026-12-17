@@ -8193,7 +8193,34 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       ` : ""}
     `;
 
+    const bulkPermRow = (key: string, label: string, checked: boolean) => `
+      <label class="setting-row">
+        <span class="setting-label">${tHtml(label)}</span>
+        <input class="setting-checkbox" type="checkbox" data-bulk-toggle="${key}" ${checked ? "checked" : ""} ${saving ? "disabled" : ""} />
+      </label>`;
+    const bulkPermHtml = `
+      <div class="setting-field">
+        <div class="setting-field-head">
+          <span class="modal-desc">${tHtml("批量权限（一键预设，改动即时保存）")}</span>
+        </div>
+        <div class="preset-chips">
+          <button class="btn mini-test-btn primary" data-bulk-preset="commander" type="button" ${saving ? "disabled" : ""}>${tHtml("指挥官模式")}</button>
+          <button class="btn mini-test-btn" data-bulk-preset="safe" type="button" ${saving ? "disabled" : ""}>${tHtml("安全模式")}</button>
+        </div>
+        <div class="modal-hint">${tHtml("指挥官模式：协议直连+自动审批开，电脑控制/本地 MCP/浏览器桥/AI 笔记本读写/协议抓包关，保活间隔 30 分钟，同代理仅保活当前账号开。安全模式：协议直连与自动审批也关，其余同上。")}</div>
+        ${bulkPermRow("protocol", "协议直连", modal.enableProtocolTransport)}
+        ${bulkPermRow("autoApprove", "自动审批权限请求", modal.autoApprove)}
+        ${bulkPermRow("isolateProxy", "同代理仅保活当前账号", modal.isolateSameProxyKeepAlive)}
+        ${bulkPermRow("computerUse", "电脑控制", Boolean(state.settings.computerUse?.enabled))}
+        ${!isMobile ? bulkPermRow("localMcp", "本地 MCP Server", Boolean(state.settings.localMcp?.enabled)) : ""}
+        ${!isMobile ? bulkPermRow("browserBridge", "浏览器桥（Chrome 伴侣）", modal.bridgeEnabled) : ""}
+        ${bulkPermRow("aiNote", "AI 读写全局笔记本", Boolean(state.settings.aiNoteAccessEnabled))}
+        ${!isMobile ? bulkPermRow("protoCapture", "协议抓包诊断", Boolean(state.protocolCaptureEnabled)) : ""}
+        <div class="modal-hint">${tHtml("当前保活 / 额度检测间隔：{0} 分钟（指挥官模式设为 30）", modal.silentSyncIntervalMins)}</div>
+      </div>
+    `;
     const automationTabHtml = `
+      ${bulkPermHtml}
       <label class="setting-row" for="modal-auto-approve-checkbox">
         <span class="setting-label">${isMobile ? t("自动审批权限请求（协议模式）") : t("自动审批权限请求（前台与后台保活账号）")}</span>
         <input id="modal-auto-approve-checkbox" class="setting-checkbox" type="checkbox" ${modal.autoApprove ? "checked" : ""} ${saving ? "disabled" : ""} />
@@ -22924,6 +22951,123 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   bindImChannelEvents();
+
+  const applyBulkPermissions = async (preset: "commander" | "safe" | null, singleKey?: string, singleVal?: boolean) => {
+    if (modal.kind !== "settings" || modal.saving || !snapshot) return;
+    const cur = modal;
+    const isMobile = isMobilePlatform(snapshot.platform);
+    const target: Record<string, boolean> =
+      preset === "commander"
+        ? { protocol: true, autoApprove: true, isolateProxy: true, computerUse: false, localMcp: false, browserBridge: false, aiNote: false, protoCapture: false }
+        : preset === "safe"
+          ? { protocol: false, autoApprove: false, isolateProxy: true, computerUse: false, localMcp: false, browserBridge: false, aiNote: false, protoCapture: false }
+          : singleKey
+            ? { [singleKey]: Boolean(singleVal) }
+            : {};
+    cur.saving = true;
+    cur.error = undefined;
+    rerenderPreservingScroll();
+    const errors: string[] = [];
+    try {
+      const appPatch: Record<string, unknown> = {};
+      if ("protocol" in target) appPatch.enableProtocolTransport = target.protocol;
+      if ("autoApprove" in target) appPatch.autoApprove = target.autoApprove;
+      if ("isolateProxy" in target) appPatch.isolateSameProxyKeepAlive = target.isolateProxy;
+      if (preset) appPatch.silentSyncIntervalMins = 30;
+      if (Object.keys(appPatch).length > 0 && snapshot) {
+        snapshot = await invoke<ManagerSnapshot>("update_app_settings", {
+          minimizeToTray: snapshot.settings.minimizeToTray,
+          globalShortcut: snapshot.settings.globalShortcut,
+          ...appPatch,
+        });
+      }
+      if ("aiNote" in target) {
+        snapshot = await invoke<ManagerSnapshot>("set_ai_note_access", { enabled: target.aiNote });
+      }
+      if ("computerUse" in target && snapshot) {
+        const prevCu = snapshot.settings.computerUse;
+        snapshot = await invoke<ManagerSnapshot>("update_computer_use_settings", {
+          settings: {
+            enabled: target.computerUse,
+            approvalMode: prevCu?.approvalMode ?? "auto_gui_ask_shell",
+            maxSteps: prevCu?.maxSteps ?? 0,
+            appBlocklist: prevCu?.appBlocklist ?? [],
+            appAllowlist: prevCu?.appAllowlist ?? [],
+            allowRemoteControl: target.computerUse ? Boolean(prevCu?.allowRemoteControl) : false,
+            localBrainAgentId: prevCu?.localBrainAgentId ?? null,
+            localBrainAgentKeys: prevCu?.localBrainAgentKeys ?? [],
+          },
+        });
+      }
+      if (!isMobile && "localMcp" in target && snapshot) {
+        const st = await invoke<LocalMcpStatus>("update_local_mcp_server", {
+          enabled: target.localMcp,
+          port: snapshot.settings.localMcp?.port || 19732,
+          regenerateToken: false,
+        });
+        if (snapshot) {
+          snapshot = {
+            ...snapshot,
+            settings: {
+              ...snapshot.settings,
+              localMcp: { enabled: st.enabled, port: st.port, token: st.token },
+            },
+          };
+        }
+      }
+      if (!isMobile && "browserBridge" in target && snapshot) {
+        const bridgeCfg = snapshot.settings.browserBridge;
+        const res = await invoke<BrowserBridgeUpdateResponse>("update_browser_bridge_config", {
+          enabled: target.browserBridge,
+          port: bridgeCfg?.port && bridgeCfg.port >= 1024 ? bridgeCfg.port : 17865,
+          maxAgentSteps: bridgeCfg?.maxAgentSteps && bridgeCfg.maxAgentSteps >= 1 ? bridgeCfg.maxAgentSteps : 12,
+          requireApprovalForSensitive: bridgeCfg?.requireApprovalForSensitive ?? true,
+          regenerateToken: false,
+        });
+        snapshot = res.snapshot;
+        if (modal === cur) cur.bridgeStatus = res.status;
+      }
+      if (!isMobile && "protoCapture" in target) {
+        snapshot = await invoke<ManagerSnapshot>("set_protocol_capture_enabled", { enabled: target.protoCapture });
+      }
+    } catch (err) {
+      errors.push(String(err));
+    } finally {
+      if (modal === cur && snapshot) {
+        cur.autoApprove = Boolean(snapshot.settings.autoApprove);
+        cur.enableProtocolTransport = snapshot.settings.enableProtocolTransport ?? true;
+        cur.isolateSameProxyKeepAlive = Boolean(snapshot.settings.isolateSameProxyKeepAlive);
+        cur.silentSyncIntervalMins = snapshot.settings.silentSyncIntervalMins ?? cur.silentSyncIntervalMins;
+        cur.bridgeEnabled = Boolean(snapshot.settings.browserBridge?.enabled);
+        if (errors.length > 0) cur.error = errors.join("；");
+      }
+      cur.saving = false;
+      if (modal === cur) {
+        rerenderPreservingScroll();
+        if (errors.length === 0) {
+          showInlineNotice(
+            preset === "commander"
+              ? t("已应用指挥官模式")
+              : preset === "safe"
+                ? t("已应用安全模式")
+                : t("批量权限已保存")
+          );
+        }
+      }
+    }
+  };
+  document.querySelectorAll<HTMLButtonElement>("[data-bulk-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const preset = btn.dataset.bulkPreset === "safe" ? "safe" : "commander";
+      void applyBulkPermissions(preset);
+    });
+  });
+  document.querySelectorAll<HTMLInputElement>("[data-bulk-toggle]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const key = cb.dataset.bulkToggle || "";
+      if (key) void applyBulkPermissions(null, key, cb.checked);
+    });
+  });
 
   document.querySelector<HTMLInputElement>("#modal-proto-capture-checkbox")?.addEventListener("change", async (ev) => {
     const enabled = (ev.currentTarget as HTMLInputElement).checked;
