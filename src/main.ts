@@ -2288,6 +2288,29 @@ const inFlightGroupApprovals = new Set<string>();
 let snapshotEventSeq = 0;
 
 let snapshot: ManagerSnapshot | null = null;
+
+// 返回列表/窗口重新可见时重新拉取后端状态，避免列表预览停留在旧的失败占位上。
+let listRefreshInFlight = false;
+let listRefreshLastMs = 0;
+async function refreshSnapshotForList(): Promise<void> {
+  const now = Date.now();
+  if (listRefreshInFlight || busy || modal.kind !== "none") return;
+  if (now - listRefreshLastMs < 1500) return;
+  listRefreshInFlight = true;
+  listRefreshLastMs = now;
+  try {
+    const fresh = await invoke<ManagerSnapshot>("get_manager_state");
+    if (fresh) {
+      snapshot = fresh;
+      syncViewModeFromSnapshot(snapshot);
+      rerenderPreservingScroll();
+    }
+  } catch {
+    // 刷新失败保持当前画面，不打扰用户
+  } finally {
+    listRefreshInFlight = false;
+  }
+}
 let proLicenseStatus: ProLicenseStatusSnapshot | null = null;
 let proPluginAvailable = false;
 let accountAuthOpSeq = 0;
@@ -4450,6 +4473,17 @@ function renderChatPlatformFilterBar(state: ManagerSnapshot, variant: "desktop" 
   `;
 }
 
+// 列表预览选消息：跳过失败占位，优先显示最近一条非失败消息；全部失败才显示失败。
+function pickDirectPreviewMessage(
+  messages: GroupChatMessage[] | undefined
+): GroupChatMessage | undefined {
+  if (!messages || messages.length === 0) return undefined;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].status !== "error") return messages[i];
+  }
+  return messages[messages.length - 1];
+}
+
 function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
   const providerMap = new Map(state.providers.map((p) => [p.id, p]));
   const directChatMap = new Map<string, CueDirectChatRecord>();
@@ -4536,7 +4570,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
     const prov = providerMap.get(acc.providerId);
     if (!prov || !prov.enabled) continue;
     const directChat = directChatMap.get(`${acc.providerId}:${acc.uuid}`);
-    const lastDirect = directChat?.messages[directChat.messages.length - 1];
+    const lastDirect = pickDirectPreviewMessage(directChat?.messages);
     const pageError = findAccountPageError(state, acc);
     const quotaState = resolveQuotaState(acc);
     if (
@@ -4624,7 +4658,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
       continue;
     }
     const directChat = directChatMap.get(`${pid}:${ext.id}`);
-    const lastDirect = directChat?.messages[directChat.messages.length - 1];
+    const lastDirect = pickDirectPreviewMessage(directChat?.messages);
     const active =
       viewMode === "provider" &&
       state.activeAccount?.providerId === pid &&
@@ -11525,7 +11559,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
       continue;
     }
     const directChat = directChatMap.get(`${acc.providerId}:${acc.uuid}`);
-    const lastMsg = directChat?.messages[directChat.messages.length - 1];
+    const lastMsg = pickDirectPreviewMessage(directChat?.messages);
     const active = viewMode === "provider" && isSameKey(state.activeAccount, acc);
     const switching = isSameKey(effectiveSwitchingKey(state), acc);
     const lightweight = usesNativeDirectStage(acc);
@@ -11615,7 +11649,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
       continue;
     }
     const directChat = directChatMap.get(`${pid}:${ext.id}`);
-    const lastMsg = directChat?.messages[directChat.messages.length - 1];
+    const lastMsg = pickDirectPreviewMessage(directChat?.messages);
     const unread = getUnreadCount(unreadKeyForAccount(pid, ext.id));
     const preview = lastMsg
       ? lastMsg.role === "user"
@@ -16242,6 +16276,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       mobileGroupToolsOpen = false;
       mobileGroupListOpen = true;
       render();
+      if (next === "messages") void refreshSnapshotForList();
     });
   });
 
@@ -26871,6 +26906,7 @@ async function bootstrap(): Promise<void> {
     if (clearUnreadForActiveSelection(snapshot)) {
       rerenderPreservingScroll();
     }
+    void refreshSnapshotForList();
     void maybeAutoCheckForUpdates();
   });
   window.addEventListener("blur", () => {
@@ -26917,6 +26953,7 @@ async function bootstrap(): Promise<void> {
       if (clearUnreadForActiveSelection(snapshot)) {
         rerenderPreservingScroll();
       }
+      void refreshSnapshotForList();
       void maybeAutoCheckForUpdates();
     }
   });
