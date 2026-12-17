@@ -18872,7 +18872,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       return !resolveMemberMeta(state, m).loggedOut;
     });
     if (targets.length === 0) {
-      snapshot.notice = t("群里没有已登录的 Muse 成员");
+      if (snapshot) snapshot.notice = t("群里没有已登录的 Muse 成员");
       render();
       return;
     }
@@ -18900,7 +18900,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       } catch (err) {
         failed.push(`${alias}（${String(err)}）`);
       }
-      snapshot.notice = t(
+      if (snapshot) snapshot.notice = t(
         "群发主聊 {0}/{1}：已发 {2}{3}",
         String(done.length + failed.length),
         String(targets.length),
@@ -18915,7 +18915,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       groupDrafts[gid] = "";
     }
     groupSending = false;
-    snapshot.notice = t(
+    if (snapshot) snapshot.notice = t(
       "群发主聊完成：成功 {0} 个{1}。回复在各账号单聊里看。",
       String(done.length),
       failed.length > 0 ? t("，失败 {0}", failed.join("、")) : ""
