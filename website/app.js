@@ -253,9 +253,12 @@
       comm_title: "交流群",
       comm_desc: "问题反馈 · 许愿新平台适配 · 交流多账号与智能体玩法",
       comm_x_desc: "关注作者动态、版本预告与新功能分享",
-      comm_qq: "QQ 交流群",
-      comm_wechat: "微信交流群",
+      comm_qq: "QQ 交流 1群",
+      comm_qq2: "QQ 交流 2群",
+      comm_wechat: "微信交流 1群",
+      comm_wechat2: "微信交流 2群",
       comm_wechat_tip: "扫码加好友拉群",
+      comm_wechat2_tip: "扫码入微信2群",
       comm_show_qr: "查看二维码",
       comm_hide_qr: "收起二维码",
       footer_sub: "Multi-Agent Account Manager",
@@ -390,9 +393,12 @@
       comm_title: "Community",
       comm_desc: "Feedback · Platform requests · Multi-agent workflows",
       comm_x_desc: "Follow updates, release previews & tips",
-      comm_qq: "QQ Group",
-      comm_wechat: "WeChat Group",
+      comm_qq: "QQ Group 1",
+      comm_qq2: "QQ Group 2",
+      comm_wechat: "WeChat Group 1",
+      comm_wechat2: "WeChat Group 2",
       comm_wechat_tip: "Scan to add & join",
+      comm_wechat2_tip: "Scan to join Group 2",
       comm_show_qr: "Show QR",
       comm_hide_qr: "Hide QR",
       footer_sub: "Multi-Agent Account Manager",
@@ -407,15 +413,25 @@
   let detectedOs = detectOs();
 
   const QR_INFO = {
+    qq2: {
+      src: "./assets/community-qr-2.jpg",
+      zh: "QQ 交流 2群（1130656944）",
+      en: "QQ Group 2 (1130656944)",
+    },
+    wechat2: {
+      src: "./assets/community-wechat-qr-2.jpg",
+      zh: "微信交流 2群（扫码入群）",
+      en: "WeChat Group 2 (Scan to join)",
+    },
     qq: {
       src: "./assets/community-qr.jpg",
-      zh: "QQ 交流群（1134249277）",
-      en: "QQ Group (1134249277)",
+      zh: "QQ 交流 1群（1134249277）",
+      en: "QQ Group 1 (1134249277)",
     },
     wechat: {
       src: "./assets/community-wechat-qr.jpg",
-      zh: "微信交流群（扫码加好友拉群）",
-      en: "WeChat Group (Scan to join)",
+      zh: "微信交流 1群（扫码加好友拉群）",
+      en: "WeChat Group 1 (Scan to join)",
     },
   };
 
