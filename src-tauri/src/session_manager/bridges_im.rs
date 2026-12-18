@@ -53,6 +53,33 @@ impl SessionManager {
     prompt: &str,
     attachments: &[crate::protocol_client::DirectUploadAttachment],
     progress_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    cancel_rx: tokio::sync::oneshot::Receiver<()>,
+  ) -> Result<String, String> {
+    self
+      .execute_bridge_ai_turn_with_options(
+        app,
+        provider_id,
+        raw_uuid,
+        prompt,
+        attachments,
+        None,
+        progress_tx,
+        cancel_rx,
+      )
+      .await
+  }
+
+  #[cfg(desktop)]
+  #[allow(clippy::too_many_arguments)]
+  pub(crate) async fn execute_bridge_ai_turn_with_options(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    provider_id: &ProviderId,
+    raw_uuid: &str,
+    prompt: &str,
+    attachments: &[crate::protocol_client::DirectUploadAttachment],
+    muse_side_chat_title: Option<&str>,
+    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
   ) -> Result<String, String> {
     let uuid = if provider_id.is_external() {
@@ -165,6 +192,8 @@ impl SessionManager {
         || (key.provider_id.is_cue() && crate::protocol_cue::extract_cue_token(&cookie_header).is_none())
         || (key.provider_id.is_xiaodou()
           && crate::protocol_xiaodou::extract_xiaodou_session(&cookie_header).is_none())
+        || (key.provider_id.is_gemini()
+          && !crate::protocol_gemini::has_gemini_auth_cookie(&cookie_header))
     };
     if missing_auth {
       return Err("该账号登录态缺失或已过期，请先在Cekindo Lab中重新登录".to_string());
@@ -173,7 +202,7 @@ impl SessionManager {
     let outcome = tokio::select! {
       _ = &mut cancel_rx => return Err("__CANCELLED__".to_string()),
       out = async {
-        let _muse_turn = self.lock_muse_turn(&key).await;
+        let _channel_guard = self.acquire_account_protocol_channel(&key).await;
         let initial = if key.provider_id.is_hark() {
           crate::protocol_hark::send_and_poll_reply(
             proxy_url.as_ref(),
@@ -187,17 +216,32 @@ impl SessionManager {
           )
           .await
         } else if key.provider_id.is_muse() {
-          self
-            .send_muse_protocol_with_tracking(
-              &key,
-              proxy_url.as_ref(),
-              &cookie_header,
-              prompt,
-              attachments,
-              progress_tx.clone(),
-              None,
-            )
-            .await
+          if let Some(side_title) = muse_side_chat_title.map(str::trim).filter(|s| !s.is_empty()) {
+            self
+              .send_muse_side_chat_with_tracking(
+                &key,
+                side_title,
+                proxy_url.as_ref(),
+                &cookie_header,
+                prompt,
+                attachments,
+                progress_tx.clone(),
+                None,
+              )
+              .await
+          } else {
+            self
+              .send_muse_protocol_with_tracking(
+                &key,
+                proxy_url.as_ref(),
+                &cookie_header,
+                prompt,
+                attachments,
+                progress_tx.clone(),
+                None,
+              )
+              .await
+          }
         } else if key.provider_id.is_xiaodou() {
           crate::protocol_xiaodou::send_and_stream_reply(
             proxy_url.as_ref(),
@@ -206,6 +250,18 @@ impl SessionManager {
             true,
             progress_tx.clone(),
             None,
+          )
+          .await
+        } else if key.provider_id.is_gemini() {
+          crate::protocol_gemini::send_and_stream_reply(
+            &dot_profile_dir,
+            &key.uuid,
+            proxy_url.as_ref(),
+            &cookie_header,
+            prompt,
+            attachments,
+            None,
+            progress_tx.clone(),
           )
           .await
         } else if key.provider_id.is_dot() {
@@ -219,6 +275,7 @@ impl SessionManager {
           )
           .await
         } else {
+          let _cue_guard = self.acquire_cue_ws_turn(&key.uuid).await;
           let cue_prompt = active_cue_agent
             .as_ref()
             .and_then(|prof| Self::format_cue_role_prompt(prof, prompt))

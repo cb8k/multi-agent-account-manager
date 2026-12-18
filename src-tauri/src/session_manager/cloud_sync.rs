@@ -41,7 +41,9 @@ impl SessionManager {
     include_proxy: bool,
     account_keys: Option<&[String]>,
     include_history: bool,
+    include_full_config: bool,
   ) -> Result<(crate::sync_bundle::SyncBundlePayload, usize), String> {
+    let effective_include_proxy = include_proxy || include_full_config;
     let (
       accounts,
       group_chats,
@@ -52,6 +54,7 @@ impl SessionManager {
       notes,
       proxy_pools,
       provider_order,
+      app_config,
     ) = {
       let locked = self.inner.lock().await;
       if !locked.conflicts.is_empty() {
@@ -92,7 +95,7 @@ impl SessionManager {
           }
         })
         .map(|mut cloned| {
-          if !include_proxy {
+          if !effective_include_proxy {
             cloned.proxy_url = None;
             cloned.proxy_via_relay = false;
             cloned.proxy_pool_id = None;
@@ -105,7 +108,7 @@ impl SessionManager {
       if selected_set.is_some() && total_count > 0 && accounts.is_empty() {
         return Err("请至少选择一个要同步的账号".to_string());
       }
-      let proxy_pools = if !include_proxy {
+      let proxy_pools = if !effective_include_proxy {
         Vec::new()
       } else if accounts.len() < total_count {
         let referenced_pool_ids = accounts
@@ -177,6 +180,42 @@ impl SessionManager {
       if include_history {
         locked.storage.include_history(&mut group_chats, &mut cue_direct_chats)?;
       }
+      let app_config = if include_full_config {
+        let s = &locked.store.settings;
+        Some(crate::sync_bundle::SyncAppConfigBundle {
+          computer_use: Some(s.computer_use.clone()),
+          mcp_servers: s.mcp_servers.clone(),
+          local_mcp: Some(s.local_mcp.clone()),
+          local_gateway: Some(s.local_gateway.clone()),
+          im_channels: s.im_channels.clone(),
+          browser_bridge: Some(s.browser_bridge.clone()),
+          relay_proxy: Some(s.relay_proxy.clone()),
+          preferences: Some(crate::sync_bundle::SyncAppPreferences {
+            minimize_to_tray: Some(s.minimize_to_tray),
+            prevent_sleep: Some(s.prevent_sleep),
+            global_shortcut: Some(s.global_shortcut.clone()),
+            ui_zoom_percent: Some(s.ui_zoom_percent),
+            auto_approve: Some(s.auto_approve),
+            isolate_same_proxy_keep_alive: Some(s.isolate_same_proxy_keep_alive),
+            max_warm_desktop_views: Some(s.max_warm_desktop_views),
+            idle_reclaim_mins: Some(s.idle_reclaim_mins),
+            silent_sync_interval_mins: Some(s.silent_sync_interval_mins),
+            enable_protocol_transport: Some(s.enable_protocol_transport),
+            reply_notification_enabled: Some(s.reply_notification_enabled),
+            reply_sound_enabled: Some(s.reply_sound_enabled),
+            reply_sound_preset: Some(s.reply_sound_preset.clone()),
+            reply_sound_volume: Some(s.reply_sound_volume),
+            notify_only_when_background: Some(s.notify_only_when_background),
+            ai_note_access_enabled: Some(s.ai_note_access_enabled),
+            translation_engine: Some(s.translation_engine.clone()),
+            translation_target_lang: Some(s.translation_target_lang.clone()),
+            translation_secondary_lang: Some(s.translation_secondary_lang.clone()),
+            translation_muse_uuids: s.translation_muse_uuids.clone(),
+          }),
+        })
+      } else {
+        None
+      };
       (
         accounts,
         group_chats,
@@ -187,6 +226,7 @@ impl SessionManager {
         locked.store.notes.clone(),
         proxy_pools,
         locked.store.settings.provider_order.clone(),
+        app_config,
       )
     };
 
@@ -309,6 +349,7 @@ impl SessionManager {
       notes,
       proxy_pools,
       provider_order,
+      app_config,
     };
     Ok((payload, cookie_account_count))
   }
@@ -345,12 +386,16 @@ impl SessionManager {
     app: &AppHandle,
     payload: crate::sync_bundle::SyncBundlePayload,
     include_proxy: bool,
+    include_full_config: bool,
   ) -> Result<ImportSyncBundleResponse, String> {
+    let include_proxy = include_proxy || include_full_config;
     let mut added_accounts = 0usize;
     let mut updated_accounts = 0usize;
     let mut merged_groups = 0usize;
     let mut merged_external_agents = 0usize;
     let mut merged_proxy_pools = 0usize;
+    let mut merged_mcp_servers = 0usize;
+    let mut restored_app_config = false;
     let mut proxy_changed_keys: Vec<AccountKey> = Vec::new();
     let mut pending_cookie_writes: Vec<(
       AccountKey,
@@ -660,7 +705,11 @@ impl SessionManager {
           if existing.avatar_url.is_none() && incoming.avatar_url.is_some() {
             existing.avatar_url = incoming.avatar_url;
           }
-          if incoming.lightweight_chat && !existing.provider_id.is_dot() && !existing.provider_id.is_xiaodou() {
+          if incoming.lightweight_chat
+            && !existing.provider_id.is_dot()
+            && !existing.provider_id.is_gemini()
+            && !existing.provider_id.is_xiaodou()
+          {
             existing.lightweight_chat = true;
           }
           if !incoming.cue_agents.is_empty() {
@@ -780,8 +829,8 @@ impl SessionManager {
           .filter(|s| !s.is_empty())
           .is_some_and(|hid| hid != local_dev_id);
 
-        if ext.kind == ExternalAgentKind::LocalCli && !remote_hosted {
-          // 出于安全考虑，禁止从外部同步包直接导入本地 CLI 执行命令
+        if ext.kind == ExternalAgentKind::LocalCli && !remote_hosted && !include_full_config {
+          // 默认不同步本机 CLI 命令；仅在开启「全量备份 / 恢复」总开关时恢复
           continue;
         }
 
@@ -835,7 +884,9 @@ impl SessionManager {
           ) else {
             continue;
           };
-          if !crate::protocol_client::is_safe_public_url(&norm.base_url, true) {
+          if ext.kind == ExternalAgentKind::OpenaiApi
+            && !crate::protocol_client::is_safe_public_url(&norm.base_url, true)
+          {
             continue;
           }
           if norm.requires_host_binding() {
@@ -1077,6 +1128,154 @@ impl SessionManager {
         }
       }
 
+      if include_full_config {
+        if let Some(app_cfg) = payload.app_config {
+          if let Some(mut cu) = app_cfg.computer_use {
+            cu.local_brain_agent_id = cu
+              .local_brain_agent_id
+              .map(|s| s.trim().to_string())
+              .filter(|s| !s.is_empty());
+            cu.local_brain_agent_keys =
+              crate::storage::normalize_local_brain_agent_keys(&cu.local_brain_agent_keys);
+            cu.max_steps = cu.max_steps.clamp(1, 30);
+            locked.store.settings.computer_use = cu;
+            restored_app_config = true;
+          }
+          for srv in app_cfg.mcp_servers {
+            let clean_id = srv.id.trim().to_string();
+            let clean_name = srv.name.trim().to_string();
+            if clean_id.is_empty() || clean_name.is_empty() {
+              continue;
+            }
+            if let Some(existing) = locked
+              .store
+              .settings
+              .mcp_servers
+              .iter_mut()
+              .find(|m| m.id == clean_id || m.name.eq_ignore_ascii_case(&clean_name))
+            {
+              *existing = srv;
+            } else if locked.store.settings.mcp_servers.len() < 60 {
+              locked.store.settings.mcp_servers.push(srv);
+            }
+            merged_mcp_servers += 1;
+            restored_app_config = true;
+          }
+          if let Some(mut lmcp) = app_cfg.local_mcp {
+            if lmcp.port < 1024 {
+              lmcp.port = crate::storage::default_local_mcp_port();
+            }
+            locked.store.settings.local_mcp = lmcp;
+            restored_app_config = true;
+          }
+          if let Some(mut gw) = app_cfg.local_gateway {
+            if gw.port < 1024 {
+              gw.port = crate::storage::default_local_gateway_port();
+            }
+            locked.store.settings.local_gateway = gw;
+            restored_app_config = true;
+          }
+          for ch in app_cfg.im_channels {
+            if ch.id.trim().is_empty() {
+              continue;
+            }
+            if let Some(existing) = locked
+              .store
+              .settings
+              .im_channels
+              .iter_mut()
+              .find(|c| c.id == ch.id)
+            {
+              *existing = ch;
+            } else if locked.store.settings.im_channels.len() < 30 {
+              locked.store.settings.im_channels.push(ch);
+            }
+            restored_app_config = true;
+          }
+          if let Some(mut bb) = app_cfg.browser_bridge {
+            if bb.port < 1024 {
+              bb.port = 19731;
+            }
+            bb.max_agent_steps = bb.max_agent_steps.clamp(1, 30);
+            locked.store.settings.browser_bridge = bb;
+            restored_app_config = true;
+          }
+          if let Some(rp) = app_cfg.relay_proxy {
+            locked.store.settings.relay_proxy = rp;
+            restored_app_config = true;
+          }
+          if let Some(prefs) = app_cfg.preferences {
+            let s = &mut locked.store.settings;
+            if let Some(v) = prefs.minimize_to_tray {
+              s.minimize_to_tray = v;
+            }
+            if let Some(v) = prefs.prevent_sleep {
+              s.prevent_sleep = v;
+            }
+            if let Some(v) = prefs.global_shortcut {
+              s.global_shortcut = v;
+            }
+            if let Some(v) = prefs.ui_zoom_percent {
+              s.ui_zoom_percent = v.clamp(70, 150);
+            }
+            if let Some(v) = prefs.auto_approve {
+              s.auto_approve = v;
+            }
+            if let Some(v) = prefs.isolate_same_proxy_keep_alive {
+              s.isolate_same_proxy_keep_alive = v;
+            }
+            if let Some(v) = prefs.max_warm_desktop_views {
+              s.max_warm_desktop_views = v.clamp(1, 12);
+            }
+            if let Some(v) = prefs.idle_reclaim_mins {
+              s.idle_reclaim_mins = v.clamp(1, 240);
+            }
+            if let Some(v) = prefs.silent_sync_interval_mins {
+              s.silent_sync_interval_mins = v.clamp(1, 1440);
+            }
+            if let Some(v) = prefs.enable_protocol_transport {
+              s.enable_protocol_transport = v;
+            }
+            if let Some(v) = prefs.reply_notification_enabled {
+              s.reply_notification_enabled = v;
+            }
+            if let Some(v) = prefs.reply_sound_enabled {
+              s.reply_sound_enabled = v;
+            }
+            if let Some(v) = prefs.reply_sound_preset {
+              s.reply_sound_preset = v;
+            }
+            if let Some(v) = prefs.reply_sound_volume {
+              s.reply_sound_volume = v.clamp(0, 100);
+            }
+            if let Some(v) = prefs.notify_only_when_background {
+              s.notify_only_when_background = v;
+            }
+            if let Some(v) = prefs.ai_note_access_enabled {
+              s.ai_note_access_enabled = v;
+            }
+            if let Some(v) = prefs.translation_engine.filter(|e| matches!(e.as_str(), "free" | "muse_side_chat" | "brain")) {
+              s.translation_engine = v;
+            }
+            if let Some(v) = prefs.translation_target_lang.filter(|l| !l.trim().is_empty()) {
+              s.translation_target_lang = v.trim().chars().take(24).collect();
+            }
+            if let Some(v) = prefs.translation_secondary_lang.filter(|l| !l.trim().is_empty()) {
+              s.translation_secondary_lang = v.trim().chars().take(24).collect();
+            }
+            if !prefs.translation_muse_uuids.is_empty() {
+              s.translation_muse_uuids = prefs
+                .translation_muse_uuids
+                .into_iter()
+                .map(|x| x.trim().to_ascii_lowercase())
+                .filter(|x| !x.is_empty())
+                .collect();
+            }
+            restored_app_config = true;
+          }
+        }
+      }
+
       let app_data_dir = locked.app_data_dir.clone();
       for acc in &locked.store.accounts {
         if !accepted_cookie_ts.contains_key(&(acc.provider_id.clone(), acc.uuid.clone())) {
@@ -1278,11 +1477,20 @@ impl SessionManager {
           target.cookie_session_only = false;
         }
       }
+      if restored_app_config {
+        self.auto_approve.store(locked.store.settings.auto_approve, Ordering::SeqCst);
+        self.ui_zoom_percent.store(locked.store.settings.ui_zoom_percent, Ordering::SeqCst);
+        #[cfg(desktop)]
+        crate::platform::set_prevent_sleep(locked.store.settings.prevent_sleep);
+      }
       locked.persist_metadata()?;
       let mut notice = format!(
         "同步完成：新增 {} 个账号，更新 {} 个账号，写入 {} 个账号登录态",
         added_accounts, updated_accounts, imported_cookie_accounts
       );
+      if restored_app_config {
+        notice.push_str("，已恢复全量配置（大脑 / MCP / 网关 / 偏好）");
+      }
       if merged_proxy_pools > 0 {
         notice.push_str(&format!("，合并 {} 个代理池", merged_proxy_pools));
       }
@@ -1302,10 +1510,43 @@ impl SessionManager {
 
     self.emit_snapshot(app, &snap);
 
+    #[cfg(desktop)]
+    if restored_app_config {
+      let (bridge_cfg, local_mcp_cfg, im_cfgs, gateway_enabled) = {
+        let locked = self.inner.lock().await;
+        (
+          locked.store.settings.browser_bridge.clone(),
+          locked.store.settings.local_mcp.clone(),
+          locked.store.settings.im_channels.clone(),
+          locked.store.settings.local_gateway.enabled,
+        )
+      };
+      self
+        .browser_bridge
+        .sync_with_config(Arc::clone(self), app.clone(), bridge_cfg)
+        .await;
+      self
+        .local_mcp
+        .sync_with_config(Arc::clone(self), local_mcp_cfg)
+        .await;
+      self
+        .im_channels
+        .sync_channels(Arc::clone(self), app.clone(), im_cfgs);
+      crate::extensions::sync_restored_local_gateway(
+        app.clone(),
+        Arc::clone(self),
+        gateway_enabled,
+      )
+      .await;
+    }
+
     for key in &refreshed_keys {
       if key.provider_id.is_cue() {
         let _ = self.refresh_cue_account_status(app, &key.uuid).await;
-      } else if key.provider_id.is_xiaodou() || key.provider_id.is_dot() {
+      } else if key.provider_id.is_xiaodou()
+        || key.provider_id.is_dot()
+        || key.provider_id.is_gemini()
+      {
         let _ = self
           .refresh_lightweight_account_status(app, key.clone(), false)
           .await;
@@ -1355,6 +1596,8 @@ impl SessionManager {
         merged_groups,
         merged_external_agents,
         merged_proxy_pools,
+        merged_mcp_servers,
+        restored_app_config,
       },
     })
   }
@@ -1365,9 +1608,16 @@ impl SessionManager {
     passphrase: String,
     include_proxy: bool,
     account_keys: Option<Vec<String>>,
+    include_full_config: bool,
   ) -> Result<crate::sync_bundle::ExportSyncBundleResponse, String> {
     let (payload, cookie_account_count) = self
-      .build_sync_bundle_payload(app, include_proxy, account_keys.as_deref(), true)
+      .build_sync_bundle_payload(
+        app,
+        include_proxy,
+        account_keys.as_deref(),
+        true,
+        include_full_config,
+      )
       .await?;
     let account_count = payload.accounts.len();
     let bundle_json = crate::sync_bundle::encrypt_sync_bundle(&payload, &passphrase)?;
@@ -1421,9 +1671,12 @@ impl SessionManager {
     bundle_json: String,
     passphrase: String,
     include_proxy: bool,
+    include_full_config: bool,
   ) -> Result<ImportSyncBundleResponse, String> {
     let payload = crate::sync_bundle::decrypt_sync_bundle(&bundle_json, &passphrase)?;
-    self.apply_sync_bundle(app, payload, include_proxy).await
+    self
+      .apply_sync_bundle(app, payload, include_proxy, include_full_config)
+      .await
   }
 
   pub async fn start_lan_sync_share(
@@ -1432,7 +1685,12 @@ impl SessionManager {
     passphrase: Option<String>,
     include_proxy: bool,
     account_keys: Option<Vec<String>>,
+    include_full_config: bool,
   ) -> Result<crate::sync_bundle::LanSyncShareInfo, String> {
+    #[cfg(target_os = "android")]
+    if !crate::platform::mobile::ensure_local_network_permission(app).await? {
+      return Err("未授予本地网络权限，请在系统设置中允许叠号访问本地网络后重试".to_string());
+    }
     let _ = self.stop_lan_sync_share(app).await;
 
     let pass = match passphrase.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1441,7 +1699,13 @@ impl SessionManager {
     };
 
     let (payload, cookie_account_count) = self
-      .build_sync_bundle_payload(app, include_proxy, account_keys.as_deref(), false)
+      .build_sync_bundle_payload(
+        app,
+        include_proxy,
+        account_keys.as_deref(),
+        false,
+        include_full_config,
+      )
       .await?;
     let account_count = payload.accounts.len();
     let encrypted = crate::sync_bundle::encrypt_sync_bundle(&payload, &pass)?;
@@ -1475,13 +1739,20 @@ impl SessionManager {
     relay_url: Option<String>,
     include_proxy: bool,
     account_keys: Option<Vec<String>>,
+    include_full_config: bool,
   ) -> Result<crate::sync_bundle::LanSyncShareInfo, String> {
     let _ = self.stop_lan_sync_share(app).await;
 
     let base_url =
       crate::sync_bundle::normalize_relay_base_url(relay_url.as_deref().unwrap_or(""))?;
     let (payload, cookie_account_count) = self
-      .build_sync_bundle_payload(app, include_proxy, account_keys.as_deref(), false)
+      .build_sync_bundle_payload(
+        app,
+        include_proxy,
+        account_keys.as_deref(),
+        false,
+        include_full_config,
+      )
       .await?;
     let account_count = payload.accounts.len();
     let prepared = crate::sync_bundle::prepare_relay_drop(&payload, &base_url, 3, 180)?;
@@ -1535,17 +1806,26 @@ impl SessionManager {
     address: String,
     passphrase: String,
     include_proxy: bool,
+    include_full_config: bool,
   ) -> Result<ImportSyncBundleResponse, String> {
     if crate::sync_bundle::is_relay_sync_uri(&address) {
       let target = crate::sync_bundle::parse_relay_target(&address, &passphrase)?;
       let resp = crate::sync_bundle::fetch_relay_drop(app, &target).await?;
       let payload = crate::sync_bundle::decrypt_relay_drop(&resp, &target.key)?;
-      return self.apply_sync_bundle(app, payload, include_proxy).await;
+      return self
+        .apply_sync_bundle(app, payload, include_proxy, include_full_config)
+        .await;
     }
     let (ip, port, pass) = crate::sync_bundle::parse_lan_target(&address, &passphrase)?;
+    #[cfg(target_os = "android")]
+    if !crate::platform::mobile::ensure_local_network_permission(app).await? {
+      return Err("未授予本地网络权限，请在系统设置中允许叠号访问本地网络后重试".to_string());
+    }
     let encrypted = crate::sync_bundle::fetch_lan_sync_bundle(ip, port, &pass).await?;
     let payload = crate::sync_bundle::decrypt_sync_bundle(&encrypted, &pass)?;
-    self.apply_sync_bundle(app, payload, include_proxy).await
+    self
+      .apply_sync_bundle(app, payload, include_proxy, include_full_config)
+      .await
   }
 
   pub async fn scan_sync_qr_code(&self, app: &AppHandle) -> Result<ScanQrResult, String> {
@@ -1645,6 +1925,7 @@ impl SessionManager {
     passphrase: String,
     include_proxy: bool,
     account_keys: Option<Vec<String>>,
+    include_full_config: bool,
   ) -> Result<crate::sync_bundle::CloudSyncPushResult, String> {
     crate::sync_bundle::validate_cloud_sync_request_config(&cfg, false)?;
     let _ = crate::sync_bundle::validate_sync_passphrase(&passphrase)?;
@@ -1656,7 +1937,13 @@ impl SessionManager {
     }
     let ver = self.store_mutation_version.load(Ordering::SeqCst);
     let (payload, cookie_account_count) = self
-      .build_sync_bundle_payload(app, include_proxy, account_keys.as_deref(), false)
+      .build_sync_bundle_payload(
+        app,
+        include_proxy,
+        account_keys.as_deref(),
+        false,
+        include_full_config,
+      )
       .await?;
     let exported_at = payload.exported_at_ms;
     let account_count = payload.accounts.len();
@@ -1664,6 +1951,7 @@ impl SessionManager {
     let size_bytes = encrypted.len();
     let (remote_url, resolved_gist_id) =
       crate::sync_bundle::upload_cloud_sync_bundle(app, &cfg, encrypted).await?;
+    crate::observability::record_feature("sync.push");
     self
       .last_pushed_mutation_version
       .store(ver, Ordering::SeqCst);
@@ -1692,12 +1980,14 @@ impl SessionManager {
     cfg: crate::sync_bundle::CloudSyncRequestConfig,
     passphrase: String,
     include_proxy: bool,
+    include_full_config: bool,
   ) -> Result<ImportSyncBundleResponse, String> {
     crate::sync_bundle::validate_cloud_sync_request_config(&cfg, true)?;
     let _ = crate::sync_bundle::validate_sync_passphrase(&passphrase)?;
     let _guard = self.webdav_sync_lock.lock().await;
     let encrypted = crate::sync_bundle::download_cloud_sync_bundle(app, &cfg).await?;
     let payload = crate::sync_bundle::decrypt_sync_bundle(&encrypted, &passphrase)?;
+    crate::observability::record_feature("sync.pull");
     let exported_at = payload.exported_at_ms;
     let _ = self
       .persist_cloud_sync_config(
@@ -1709,7 +1999,9 @@ impl SessionManager {
         Some("已从云端拉取并合并"),
       )
       .await;
-    self.apply_sync_bundle(app, payload, include_proxy).await
+    self
+      .apply_sync_bundle(app, payload, include_proxy, include_full_config)
+      .await
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -1724,6 +2016,7 @@ impl SessionManager {
     auto_pull_on_resume: bool,
     auto_push_interval_mins: u16,
     auto_include_proxy: bool,
+    auto_include_full_config: Option<bool>,
   ) -> Result<ManagerSnapshot, String> {
     let official_acct = {
       let locked = self.inner.lock().await;
@@ -1779,6 +2072,9 @@ impl SessionManager {
       next.auto_pull_on_resume = auto_pull_on_resume;
       next.auto_push_interval_mins = interval;
       next.auto_include_proxy = auto_include_proxy;
+      if let Some(full) = auto_include_full_config {
+        next.auto_include_full_config = full;
+      }
       next.sync_realtime_enabled = cfg.sync_realtime_enabled;
       if (previous.provider == CloudSyncProvider::SelfHosted
         && next.provider != CloudSyncProvider::SelfHosted)
@@ -1874,18 +2170,24 @@ impl SessionManager {
         payload.auto_pull_on_resume,
         payload.auto_push_interval_mins,
         payload.auto_include_proxy,
+        None,
       )
       .await?;
 
     if pull_now
       && crate::sync_bundle::validate_cloud_sync_request_config(&req_cfg, true).is_ok()
     {
+      let auto_full = {
+        let locked = self.inner.lock().await;
+        locked.store.settings.webdav.auto_include_full_config
+      };
       match self
         .pull_cloud_sync(
           app,
           req_cfg,
           payload.sync_passphrase,
           payload.auto_include_proxy,
+          auto_full,
         )
         .await
       {
@@ -1942,6 +2244,7 @@ impl SessionManager {
     passphrase: String,
     include_proxy: bool,
     account_keys: Option<Vec<String>>,
+    include_full_config: bool,
   ) -> Result<crate::sync_bundle::WebDavPushResult, String> {
     let cfg = crate::sync_bundle::CloudSyncRequestConfig {
       provider: CloudSyncProvider::Webdav,
@@ -1956,7 +2259,7 @@ impl SessionManager {
       sync_realtime_enabled: false,
     };
     let res = self
-      .push_cloud_sync(app, cfg, passphrase, include_proxy, account_keys)
+      .push_cloud_sync(app, cfg, passphrase, include_proxy, account_keys, include_full_config)
       .await?;
     Ok(crate::sync_bundle::WebDavPushResult {
       remote_url: res.remote_url,
@@ -1976,6 +2279,7 @@ impl SessionManager {
     filename: Option<String>,
     passphrase: String,
     include_proxy: bool,
+    include_full_config: bool,
   ) -> Result<ImportSyncBundleResponse, String> {
     let cfg = crate::sync_bundle::CloudSyncRequestConfig {
       provider: CloudSyncProvider::Webdav,
@@ -1990,7 +2294,7 @@ impl SessionManager {
       sync_realtime_enabled: false,
     };
     self
-      .pull_cloud_sync(app, cfg, passphrase, include_proxy)
+      .pull_cloud_sync(app, cfg, passphrase, include_proxy, include_full_config)
       .await
   }
 
@@ -2007,6 +2311,7 @@ impl SessionManager {
     auto_pull_on_startup: bool,
     auto_push_interval_mins: u16,
     auto_include_proxy: bool,
+    auto_include_full_config: Option<bool>,
   ) -> Result<ManagerSnapshot, String> {
     let (push_on_auth, pull_on_resume) = {
       let locked = self.inner.lock().await;
@@ -2038,6 +2343,7 @@ impl SessionManager {
         pull_on_resume,
         auto_push_interval_mins,
         auto_include_proxy,
+        auto_include_full_config,
       )
       .await
   }
@@ -2205,7 +2511,12 @@ impl SessionManager {
       return;
     }
     match self
-      .apply_sync_bundle(app, payload, cfg.auto_include_proxy)
+      .apply_sync_bundle(
+        app,
+        payload,
+        cfg.auto_include_proxy,
+        cfg.auto_include_full_config,
+      )
       .await
     {
       Ok(res) => {
@@ -2282,7 +2593,12 @@ impl SessionManager {
               if remote_payload.exported_at_ms > remote_ts_seen {
                 remote_ts_seen = remote_payload.exported_at_ms;
                 if self
-                  .apply_sync_bundle(app, remote_payload, cfg.auto_include_proxy)
+                  .apply_sync_bundle(
+                    app,
+                    remote_payload,
+                    cfg.auto_include_proxy,
+                    cfg.auto_include_full_config,
+                  )
                   .await
                   .is_ok()
                 {
@@ -2319,7 +2635,13 @@ impl SessionManager {
     }
     let target_ver = self.store_mutation_version.load(Ordering::SeqCst);
     let (payload, _) = match self
-      .build_sync_bundle_payload(app, cfg.auto_include_proxy, None, false)
+      .build_sync_bundle_payload(
+        app,
+        cfg.auto_include_proxy,
+        None,
+        false,
+        cfg.auto_include_full_config,
+      )
       .await
     {
       Ok(v) => v,
@@ -3456,7 +3778,7 @@ impl SessionManager {
         self.self_hosted_rt.advance_seq(max_seq);
       }
       locked.self_hosted_sync_status = self.self_hosted_rt.status();
-      if changed || cursor_advanced {
+      if changed {
         Some(Self::snapshot_from_locked(&locked))
       } else {
         None
@@ -3880,7 +4202,7 @@ impl SessionManager {
       locked.persist_or_notify(MessageWrites::Unchanged);
     }
 
-    let (clean_url, auth) = crate::self_hosted_sync::auth_register_or_login(
+    let (clean_url, auth) = match crate::self_hosted_sync::auth_register_or_login(
       app,
       &resolved_url,
       &username,
@@ -3889,7 +4211,23 @@ impl SessionManager {
       Some(&local_dev_id),
       is_register,
     )
-    .await?;
+    .await
+    {
+      Ok(v) => v,
+      Err(err) => {
+        crate::observability::log_event(
+          "WARN",
+          "auth",
+          &format!("account_auth(register={is_register}) failed: {err}"),
+        );
+        return Err(err);
+      }
+    };
+    crate::observability::record_feature(if is_register {
+      "account.register"
+    } else {
+      "account.login"
+    });
 
     let (rt_cfg, should_pull) = {
       let mut locked = self.inner.lock().await;
@@ -3963,6 +4301,7 @@ impl SessionManager {
       }
       (synced_cfg, pull)
     };
+    self.trigger_telemetry_flush();
 
     if should_pull {
       self.run_cloud_auto_pull(app, false).await;

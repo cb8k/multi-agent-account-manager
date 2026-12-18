@@ -936,6 +936,7 @@ impl SessionManager {
   #[cfg(desktop)]
   pub fn shutdown_local_services(&self) {
     self.local_mcp.stop();
+    crate::platform::shutdown_prevent_sleep();
   }
 
   #[cfg(desktop)]
@@ -1784,6 +1785,7 @@ impl SessionManager {
     reply_to_id: Option<String>,
     template_id: Option<String>,
   ) -> Result<ManagerSnapshot, String> {
+    crate::observability::record_feature("chat.group.send");
     self
       .send_group_message_inner(app, group_id, content, target_members, auto_channels, None, attachments, reply_to_id, template_id, None)
       .await
@@ -1836,6 +1838,7 @@ impl SessionManager {
         .to_string();
 
       let group_automation_allowed = crate::extensions::is_group_automation_available(app).await;
+      crate::observability::record_feature("chat.group.send");
       let (snap, user_msg_id, workflow_mode, dispatch_jobs) = {
         let mut locked = self.inner.lock().await;
         if !locked.conflicts.is_empty() {
@@ -2133,7 +2136,7 @@ impl SessionManager {
             let raw_content = effective_raw_content.clone();
             tauri::async_runtime::spawn(async move {
               if order_idx > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis((order_idx as u64) * 40))
+                tokio::time::sleep(std::time::Duration::from_millis((order_idx as u64) * 150))
                   .await;
               }
               mgr
@@ -2160,7 +2163,7 @@ impl SessionManager {
             let raw_content = effective_raw_content.clone();
             tauri::async_runtime::spawn(async move {
               if order_idx > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis((order_idx as u64) * 40))
+                tokio::time::sleep(std::time::Duration::from_millis((order_idx as u64) * 150))
                   .await;
               }
               let _ = mgr
@@ -3492,6 +3495,23 @@ impl SessionManager {
     }
   }
 
+  pub(super) fn is_valid_group_thread_binding_url(member_key: &AccountKey, thread_url: &str) -> bool {
+    if member_key.provider_id.is_muse()
+      && crate::protocol_muse::parse_muse_session_id_from_thread_url(thread_url).is_some()
+    {
+      return true;
+    }
+    let Ok(parsed_url) = Url::parse(thread_url) else {
+      return false;
+    };
+    resolve_provider(&member_key.provider_id).is_some_and(|spec| {
+      matches!(
+        classify_top_level_url(&spec, &parsed_url, false),
+        NavigationDecision::AllowHttps
+      )
+    })
+  }
+
   pub(super) async fn save_group_thread_url_binding(
     &self,
     app: &AppHandle,
@@ -3499,20 +3519,11 @@ impl SessionManager {
     member_key: &AccountKey,
     thread_url: String,
   ) {
-    let Ok(parsed_url) = Url::parse(&thread_url) else {
+    if !Self::is_valid_group_thread_binding_url(member_key, &thread_url) {
       return;
-    };
+    }
     let snap_opt = {
       let mut locked = self.inner.lock().await;
-      let valid_url = resolve_provider(&member_key.provider_id).is_some_and(|spec| {
-        matches!(
-          classify_top_level_url(&spec, &parsed_url, false),
-          NavigationDecision::AllowHttps
-        )
-      });
-      if !valid_url {
-        return;
-      }
       let Some(g) = locked
         .store
         .group_chats
@@ -4429,7 +4440,7 @@ impl SessionManager {
       ));
     }
 
-    let system_section = sys_sections.join("\n\n");
+      let system_section = sys_sections.join("\n\n");
     let user_section = user_sections.join("\n\n");
     let full_prompt = if system_section.is_empty() {
       user_section.clone()
@@ -4437,5 +4448,34 @@ impl SessionManager {
       format!("{system_section}\n\n{user_section}")
     };
     Some((system_section, user_section, full_prompt, fingerprint, context_ids))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn valid_group_thread_binding_url_accepts_muse_custom_scheme_only_for_muse() {
+    let muse_key = AccountKey {
+      provider_id: ProviderId::muse(),
+      uuid: "u-muse".to_string(),
+    };
+    let hark_key = AccountKey {
+      provider_id: ProviderId::hark(),
+      uuid: "u-hark".to_string(),
+    };
+    assert!(SessionManager::is_valid_group_thread_binding_url(
+      &muse_key,
+      "muse://session/abc123"
+    ));
+    assert!(!SessionManager::is_valid_group_thread_binding_url(
+      &hark_key,
+      "muse://session/abc123"
+    ));
+    assert!(SessionManager::is_valid_group_thread_binding_url(
+      &hark_key,
+      "https://app.hark.com/chat/conv-1"
+    ));
   }
 }
