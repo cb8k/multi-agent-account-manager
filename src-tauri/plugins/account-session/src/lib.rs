@@ -98,6 +98,8 @@ pub enum MobileSessionEvent {
     previous_switch_seq: u64,
   },
   #[serde(rename_all = "camelCase")]
+  AppForegrounded {},
+  #[serde(rename_all = "camelCase")]
   UpdateProgress {
     stage: String,
     downloaded: u64,
@@ -502,6 +504,32 @@ pub async fn get_device_identity(app: &AppHandle) -> Result<MobileDeviceIdentity
 pub struct MobileScanQrResponse {
   pub content: String,
   pub cancelled: bool,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalNetworkPermissionResponse {
+  granted: bool,
+}
+
+#[cfg(mobile)]
+pub async fn ensure_local_network_permission(app: &AppHandle) -> Result<bool, String> {
+  #[cfg(target_os = "android")]
+  {
+    let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+    let resp: LocalNetworkPermissionResponse = bridge
+      .0
+      .run_mobile_plugin_async("ensureLocalNetworkPermission", serde_json::json!({}))
+      .await
+      .map_err(|e| e.to_string())?;
+    Ok(resp.granted)
+  }
+  #[cfg(target_os = "ios")]
+  {
+    let _ = app;
+    Ok(true)
+  }
 }
 
 #[cfg(mobile)]

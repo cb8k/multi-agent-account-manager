@@ -355,6 +355,7 @@ public class AccountSessionPlugin: Plugin {
           queue: .main
         ) { [weak self] _ in
           self?.relayoutHostWebView(notifyResize: true)
+          AccountSessionCoordinator.shared.emitAppForegrounded()
         }
       }
 

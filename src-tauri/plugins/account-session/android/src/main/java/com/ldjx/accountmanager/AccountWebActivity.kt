@@ -522,7 +522,7 @@ class AccountWebActivity : AppCompatActivity() {
                     };
                   }
                   const OrigWS = window.WebSocket;
-                  const skipWsHook = ['muse.ai', 'metaaivm.com', 'ecto1usercontent.com', 'metaaiusercontent.com', 'hatch.ai', 'meta.ai', 'meta.com'].some((d) => initHost === d || initHost.endsWith('.' + d));
+                  const skipWsHook = ['muse.ai', 'metaaivm.com', 'ecto1usercontent.com', 'metaaiusercontent.com', 'hatch.ai', 'meta.ai', 'meta.com', 'hark.com', 'hark.ai', 'e2b.dev', 'e2b.app', 'daytona.io', 'browserbase.com', 'livekit.cloud', 'novnc.com'].some((d) => initHost === d || initHost.endsWith('.' + d));
                   if (!skipWsHook && typeof OrigWS === 'function') {
                     window.WebSocket = new Proxy(OrigWS, {
                       construct(target, args, newTarget) {
@@ -1177,6 +1177,7 @@ class AccountWebActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        snapshotLegacyVaultIfNeeded(currentSpec, mainWebView?.url)
         stopIdentityProbeLoop()
         mainWebView?.onPause()
         popupWebView?.onPause()
@@ -1476,9 +1477,32 @@ class AccountWebActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(root)
     }
 
+    private fun supportsMultiProfile(): Boolean =
+        WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+
+    private fun buildVaultUrls(spec: AndroidAccountSessionSpec): List<String> {
+        val urls = ArrayList<String>(1 + spec.allowedHosts.size)
+        urls.add(spec.entryUrl)
+        for (h in spec.allowedHosts) {
+            val clean = h.trim().trimStart('.').lowercase()
+            if (clean.isNotEmpty() && !clean.startsWith("*")) {
+                urls.add("https://$clean/")
+            }
+        }
+        return urls
+    }
+
+    private fun snapshotLegacyVaultIfNeeded(spec: AndroidAccountSessionSpec?, currentUrl: String? = null) {
+        if (spec == null || supportsMultiProfile()) return
+        val urls = buildVaultUrls(spec)
+        val visited = listOfNotNull(currentUrl?.takeIf { it.isNotBlank() })
+        LegacyCookieVault.snapshotFromCookieManager(applicationContext, spec.uuid, urls, visited)
+    }
+
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     fun bindSessionSpec(spec: AndroidAccountSessionSpec) {
-        releaseSessionViews(keepPage = true)
+        val hasMultiProfile = supportsMultiProfile()
+        releaseSessionViews(keepPage = hasMultiProfile)
         if (!spec.proxyUrl.isNullOrBlank()) RecentAccountPages.discardAll()
 
         currentSpec = spec
@@ -1492,40 +1516,28 @@ class AccountWebActivity : AppCompatActivity() {
         headerTitleView.text = AccountSessionLanguage.text("正在核验会话…", "Verifying session…")
         loadingView.visibility = View.VISIBLE
 
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            AccountSessionCoordinator.emitSessionFailed(
-                spec.switchSeq,
-                spec.viewInstanceId,
-                AccountSessionLanguage.text(
-                    "设备系统 WebView 不支持 MULTI_PROFILE",
-                    "System WebView does not support MULTI_PROFILE",
-                ),
-            )
-            closingFromManager = true
-            finish()
-            return
-        }
-
-        val cached = RecentAccountPages.take(this, spec)
+        val cached = if (hasMultiProfile) RecentAccountPages.take(this, spec) else null
         var wv: WebView? = cached
         try {
             val created = wv ?: WebView(MutableContextWrapper(applicationContext))
             wv = created
-            if (cached == null) WebViewCompat.setProfile(created, spec.uuid)
-            val actualProfile = WebViewCompat.getProfile(created).name
-            if (actualProfile != spec.uuid) {
-                created.destroy()
-                AccountSessionCoordinator.emitSessionFailed(
-                    spec.switchSeq,
-                    spec.viewInstanceId,
-                    AccountSessionLanguage.text(
-                        "Android WebView Profile 核对不匹配，已阻止加载",
-                        "Android WebView profile verification failed",
-                    ),
-                )
-                closingFromManager = true
-                finish()
-                return
+            if (hasMultiProfile) {
+                if (cached == null) WebViewCompat.setProfile(created, spec.uuid)
+                val actualProfile = WebViewCompat.getProfile(created).name
+                if (actualProfile != spec.uuid) {
+                    created.destroy()
+                    AccountSessionCoordinator.emitSessionFailed(
+                        spec.switchSeq,
+                        spec.viewInstanceId,
+                        AccountSessionLanguage.text(
+                            "Android WebView Profile 核对不匹配，已阻止加载",
+                            "Android WebView profile verification failed",
+                        ),
+                    )
+                    closingFromManager = true
+                    finish()
+                    return
+                }
             }
 
             (created.context as MutableContextWrapper).baseContext = this
@@ -1584,13 +1596,13 @@ class AccountWebActivity : AppCompatActivity() {
 
                 override fun onPageCommitVisible(view: WebView, url: String) {
                     if (!ownsMainView(view, spec)) return
-                    val boundName = try {
-                        WebViewCompat.getProfile(view).name
-                    } catch (ignored: Throwable) {
-                        ""
+                    val boundOk = if (supportsMultiProfile()) {
+                        runCatching { WebViewCompat.getProfile(view).name }.getOrDefault("") == spec.uuid
+                    } else {
+                        LegacyCookieVault.activeUuid(applicationContext) == spec.uuid
                     }
                     val uri = Uri.parse(url)
-                    if (boundName != spec.uuid ||
+                    if (!boundOk ||
                         !AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts)
                     ) {
                         AccountSessionCoordinator.emitSessionFailed(
@@ -1611,6 +1623,7 @@ class AccountWebActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (!ownsMainView(view, spec)) return
+                    snapshotLegacyVaultIfNeeded(spec, url)
                     spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
                         view.evaluateJavascript(bridgeJs, null)
                     }
@@ -1730,23 +1743,34 @@ class AccountWebActivity : AppCompatActivity() {
                 ),
             )
             val restoredUrl = cached?.url
-            applyAndroidProxyIfNeeded(spec) {
-                if (isDestroyed || isFinishing || !ownsMainView(created, spec)) return@applyAndroidProxyIfNeeded
-                if (restoredUrl == null) {
-                    created.loadUrl(spec.entryUrl)
-                } else {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        created.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            val startNavigation = {
+                applyAndroidProxyIfNeeded(spec) {
+                    if (isDestroyed || isFinishing || !ownsMainView(created, spec)) return@applyAndroidProxyIfNeeded
+                    if (restoredUrl == null) {
+                        created.loadUrl(spec.entryUrl)
+                    } else {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            created.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                        }
+                        created.onResume()
+                        spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
+                            created.evaluateJavascript(tzScript, null)
+                        }
+                        spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
+                            created.evaluateJavascript(bridgeJs, null)
+                        }
+                        committedAuthority = Uri.parse(restoredUrl).encodedAuthority
+                        AccountSessionCoordinator.emitPageCommitVisible(spec, restoredUrl)
                     }
-                    created.onResume()
-                    spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
-                        created.evaluateJavascript(tzScript, null)
+                }
+            }
+            if (hasMultiProfile) {
+                startNavigation()
+            } else {
+                LegacyCookieVault.switchToProfile(applicationContext, spec.uuid, buildVaultUrls(spec)) {
+                    if (!isDestroyed && !isFinishing && ownsMainView(created, spec)) {
+                        startNavigation()
                     }
-                    spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
-                        created.evaluateJavascript(bridgeJs, null)
-                    }
-                    committedAuthority = Uri.parse(restoredUrl).encodedAuthority
-                    AccountSessionCoordinator.emitPageCommitVisible(spec, restoredUrl)
                 }
             }
         } catch (t: Throwable) {
@@ -1837,15 +1861,17 @@ class AccountWebActivity : AppCompatActivity() {
         resultMsg: Message,
     ): Boolean {
         val popup = WebView(this)
-        try {
-            WebViewCompat.setProfile(popup, spec.uuid)
-            if (WebViewCompat.getProfile(popup).name != spec.uuid) {
+        if (supportsMultiProfile()) {
+            try {
+                WebViewCompat.setProfile(popup, spec.uuid)
+                if (WebViewCompat.getProfile(popup).name != spec.uuid) {
+                    popup.destroy()
+                    return false
+                }
+            } catch (ignored: Throwable) {
                 popup.destroy()
                 return false
             }
-        } catch (ignored: Throwable) {
-            popup.destroy()
-            return false
         }
 
         popupInputEnabled = false
@@ -1896,13 +1922,13 @@ class AccountWebActivity : AppCompatActivity() {
                 if (url == "about:blank") {
                     return
                 }
-                val boundName = try {
-                    WebViewCompat.getProfile(view).name
-                } catch (ignored: Throwable) {
-                    ""
+                val boundOk = if (supportsMultiProfile()) {
+                    runCatching { WebViewCompat.getProfile(view).name }.getOrDefault("") == spec.uuid
+                } else {
+                    LegacyCookieVault.activeUuid(applicationContext) == spec.uuid
                 }
                 val uri = Uri.parse(url)
-                if (boundName != spec.uuid ||
+                if (!boundOk ||
                     !AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts)
                 ) {
                     destroyPopupWebView()
@@ -2147,7 +2173,8 @@ class AccountWebActivity : AppCompatActivity() {
     private fun releaseSessionViews(keepPage: Boolean = false) {
         val spec = currentSpec
         val view = mainWebView
-        val retain = keepPage && spec?.proxyUrl.isNullOrBlank() && mainInputEnabled &&
+        snapshotLegacyVaultIfNeeded(spec, view?.url)
+        val retain = keepPage && supportsMultiProfile() && spec?.proxyUrl.isNullOrBlank() && mainInputEnabled &&
             popupWebView == null && committedAuthority != null &&
             view?.url?.let(Uri::parse)?.encodedAuthority == committedAuthority
         activeSessionGeneration.incrementAndGet()
@@ -2187,7 +2214,11 @@ class AccountWebActivity : AppCompatActivity() {
         isPopup: Boolean,
     ) {
         runCatching {
-            val cm = WebViewCompat.getProfile(wv).cookieManager
+            val cm = if (supportsMultiProfile()) {
+                WebViewCompat.getProfile(wv).cookieManager
+            } else {
+                android.webkit.CookieManager.getInstance()
+            }
             cm.setAcceptCookie(true)
             cm.setAcceptThirdPartyCookies(wv, true)
         }
@@ -2392,7 +2423,11 @@ class AccountWebActivity : AppCompatActivity() {
                     ?: runCatching { URLUtil.guessFileName(url, contentDisposition, mimeType) }.getOrNull()
                 val initialName = sanitizeDownloadFilename(guessed, mimeType)
                 val profileCookies = runCatching {
-                    WebViewCompat.getProfile(view).cookieManager
+                    if (supportsMultiProfile()) {
+                        WebViewCompat.getProfile(view).cookieManager
+                    } else {
+                        android.webkit.CookieManager.getInstance()
+                    }
                 }.getOrNull()
                 val refererUrl = view.url?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
                     ?: mainWebView?.url

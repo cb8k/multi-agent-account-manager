@@ -16,11 +16,13 @@
 ## 加入交流群
 
 <p>
-  <img src="public/community-qr.jpg" alt="叠号 QQ 交流群二维码" width="180" />
-  <img src="public/community-wechat-qr.jpg" alt="叠号微信交流群二维码" width="180" />
+  <img src="public/community-qr-2.jpg" alt="叠号 QQ 交流 2群二维码" width="180" />
+  <img src="public/community-wechat-qr-2.jpg" alt="叠号微信交流 2群二维码" width="180" />
+  <img src="public/community-qr.jpg" alt="叠号 QQ 交流 1群二维码" width="180" />
+  <img src="public/community-wechat-qr.jpg" alt="叠号微信交流 1群二维码" width="180" />
 </p>
 
-> 问题反馈 · 许愿新 AI 平台适配 · 交流多账号与智能体玩法｜QQ 群号 **`1134249277`** · 微信扫码入群 · [Telegram](https://t.me/+MvesIGdQFGxiODk9) · [X (`@ldjx_7`)](https://x.com/ldjx_7)
+> 问题反馈 · 许愿新 AI 平台适配 · 交流多账号与智能体玩法｜QQ 2群 **`1130656944`** · QQ 1群 **`1134249277`** · 微信扫码入群 · [Telegram](https://t.me/+MvesIGdQFGxiODk9) · [X (`@ldjx_7`)](https://x.com/ldjx_7)
 
 ## Token 赞助
 

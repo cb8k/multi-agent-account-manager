@@ -16,11 +16,13 @@
 ## Join the Community
 
 <p>
-  <img src="public/community-qr.jpg" alt="QQ Group QR Code" width="180" />
-  <img src="public/community-wechat-qr.jpg" alt="WeChat Group QR Code" width="180" />
+  <img src="public/community-qr-2.jpg" alt="QQ Group 2 QR Code" width="180" />
+  <img src="public/community-wechat-qr-2.jpg" alt="WeChat Group 2 QR Code" width="180" />
+  <img src="public/community-qr.jpg" alt="QQ Group 1 QR Code" width="180" />
+  <img src="public/community-wechat-qr.jpg" alt="WeChat Group 1 QR Code" width="180" />
 </p>
 
-> Bug reports, feature requests, and multi-account workflows | QQ Group: **`1134249277`** | WeChat QR above | [Telegram](https://t.me/+MvesIGdQFGxiODk9) | [X (`@ldjx_7`)](https://x.com/ldjx_7)
+> Bug reports, feature requests, and multi-account workflows | QQ Group 2: **`1130656944`** · Group 1: **`1134249277`** | WeChat QR above | [Telegram](https://t.me/+MvesIGdQFGxiODk9) | [X (`@ldjx_7`)](https://x.com/ldjx_7)
 
 ## Token Sponsor
 

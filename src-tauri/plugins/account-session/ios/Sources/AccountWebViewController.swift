@@ -409,6 +409,15 @@ final class AccountSessionCoordinator {
     ])
   }
 
+  func emitAppForegrounded() {
+    lock.lock()
+    let ch = eventChannel
+    lock.unlock()
+    ch?.send(.dictionary([
+      "kind": "appForegrounded",
+    ]))
+  }
+
   func emitExternalAuthUnavailable(spec: MobileAccountSessionSpec, reason: String, url: String? = nil) {
     var payload: JsonObject = [
       "kind": "externalAuthUnavailable",

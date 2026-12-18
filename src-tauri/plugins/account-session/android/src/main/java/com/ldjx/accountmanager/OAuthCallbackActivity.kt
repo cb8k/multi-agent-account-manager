@@ -19,7 +19,7 @@ class OAuthCallbackActivity : Activity() {
         runCatching {
             val callbackUrl = intent?.dataString?.trim().orEmpty()
             if (callbackUrl.isNotEmpty()) {
-                AccountSessionCoordinator.emitOAuthCallback(callbackUrl)
+                AccountSessionCoordinator.emitOAuthCallback(applicationContext, callbackUrl)
             }
             packageManager.getLaunchIntentForPackage(packageName)?.apply {
                 addFlags(
