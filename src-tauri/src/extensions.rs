@@ -113,6 +113,18 @@ pub fn extract_deliverables_from_reply(
   }
 }
 
+pub fn is_studio_manual_approval(approval_id: &str, session_id: Option<&str>) -> bool {
+  #[cfg(has_local_extensions)]
+  {
+    local::studio::is_manual_approval(approval_id, session_id)
+  }
+  #[cfg(not(has_local_extensions))]
+  {
+    let _ = (approval_id, session_id);
+    false
+  }
+}
+
 pub fn register_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
   #[cfg(has_local_extensions)]
   {
@@ -121,6 +133,25 @@ pub fn register_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<t
   #[cfg(not(has_local_extensions))]
   {
     builder
+  }
+}
+
+pub async fn sync_restored_local_gateway(
+  app: tauri::AppHandle,
+  mgr: std::sync::Arc<crate::session_manager::SessionManager>,
+  enabled: bool,
+) {
+  #[cfg(all(has_local_extensions, desktop))]
+  {
+    if enabled {
+      local::local_gateway::start_if_enabled(app, mgr).await;
+    } else {
+      local::local_gateway::stop_global();
+    }
+  }
+  #[cfg(not(all(has_local_extensions, desktop)))]
+  {
+    let _ = (app, mgr, enabled);
   }
 }
 

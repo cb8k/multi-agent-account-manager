@@ -496,7 +496,7 @@ pub fn build_wechat_send_payload(to_user_id: &str, context_token: &str, text: &s
 
 pub async fn start_wechat_qr_login(raw_base_url: &str) -> Result<ImWechatQrStartResult, String> {
   let base_url = validate_wechat_base_url(raw_base_url)?;
-  let client = reqwest::Client::builder()
+  let client = crate::platform::new_reqwest_client_builder()
     .timeout(Duration::from_secs(15))
     .build()
     .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
@@ -546,7 +546,7 @@ pub async fn poll_wechat_qr_login(
   if trimmed_qr.is_empty() {
     return Err("缺少二维码标识".to_string());
   }
-  let client = reqwest::Client::builder()
+  let client = crate::platform::new_reqwest_client_builder()
     .timeout(Duration::from_secs(38))
     .build()
     .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
@@ -1562,7 +1562,7 @@ async fn run_wechat_ilink_worker(
     }
   };
   let updates_url = format!("{base_url}/ilink/bot/getupdates");
-  let client = match reqwest::Client::builder()
+  let client = match crate::platform::new_reqwest_client_builder()
     .timeout(Duration::from_secs(48))
     .build()
   {
@@ -1789,7 +1789,7 @@ async fn run_qq_bot_worker(
     QQ_API_PROD
   }
   .to_string();
-  let client = match reqwest::Client::builder()
+  let client = match crate::platform::new_reqwest_client_builder()
     .timeout(Duration::from_secs(20))
     .build()
   {

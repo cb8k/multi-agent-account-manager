@@ -1,5 +1,5 @@
 use crate::browser_bridge::{constant_time_eq, generate_bridge_token};
-use crate::desktop_tools::{classify_tool_risk, desktop_tool_schemas, execute_desktop_tool, DesktopToolRisk};
+use crate::desktop_tools::{classify_tool_risk, desktop_tool_schemas, DesktopToolRisk};
 use crate::session_manager::SessionManager;
 use crate::storage::{
   default_local_mcp_port, ComputerUseApprovalMode, LocalMcpServerConfig, LocalMcpStatus,
@@ -1127,7 +1127,14 @@ async fn handle_local_mcp_http(
           }
         })
       } else {
-        match execute_desktop_tool(tool_name, &tool_args, &cu_settings).await {
+        match crate::desktop_tools::execute_desktop_tool_with_caller(
+          tool_name,
+          &tool_args,
+          &cu_settings,
+          Some("本地 MCP"),
+        )
+        .await
+        {
           Ok(out) => {
             let mut contents = vec![json!({ "type": "text", "text": out.text })];
             if let Some(b64) = out.screenshot_jpeg_b64 {

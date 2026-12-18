@@ -10,10 +10,12 @@ mod im_channel;
 #[cfg(desktop)]
 mod mcp_bridge;
 mod note_agent;
+mod observability;
 mod platform;
 mod protocol_client;
 mod protocol_cue;
 mod protocol_dot;
+mod protocol_gemini;
 mod protocol_hark;
 mod protocol_muse;
 mod protocol_xiaodou;
@@ -350,6 +352,32 @@ async fn logout_dot_account(
     return Err("仅账号管理页可以退出 ChatGPT Dot 账号".to_string());
   }
   mgr.logout_dot_account(&app, &uuid).await
+}
+
+#[tauri::command]
+async fn start_gemini_browser_login(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  uuid: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以发起 Gemini 外部浏览器登录".to_string());
+  }
+  mgr.start_gemini_browser_login(&app, &uuid).await
+}
+
+#[tauri::command]
+async fn cancel_gemini_browser_login(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  uuid: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以取消 Gemini 登录等待".to_string());
+  }
+  mgr.cancel_gemini_browser_login(&app, &uuid).await
 }
 
 #[tauri::command]
@@ -1274,11 +1302,60 @@ async fn clear_account_data(
 }
 
 #[tauri::command]
+fn record_telemetry_feature(feature: String) {
+  observability::record_feature(&feature);
+}
+
+#[tauri::command]
+fn record_client_diagnostic_log(level: String, category: String, message: String) {
+  observability::log_event(&level, &category, &message);
+}
+
+#[tauri::command]
+async fn build_diagnostic_preview(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<observability::DiagnosticPreview, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可预览诊断日志".to_string());
+  }
+  Ok(mgr.build_diagnostic_preview().await)
+}
+
+#[tauri::command]
+async fn export_diagnostic_bundle(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  summary: Option<String>,
+) -> Result<observability::DiagnosticSubmitResult, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可导出诊断日志".to_string());
+  }
+  mgr.export_diagnostic_bundle(&app, summary).await
+}
+
+#[tauri::command]
+async fn submit_diagnostic_report(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  summary: Option<String>,
+) -> Result<observability::DiagnosticSubmitResult, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可上报诊断日志".to_string());
+  }
+  mgr.submit_diagnostic_report(&app, summary).await
+}
+
+#[tauri::command]
 async fn update_app_settings(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
   minimize_to_tray: bool,
+  prevent_sleep: Option<bool>,
+  telemetry_enabled: Option<bool>,
   global_shortcut: String,
   auto_approve: Option<bool>,
   isolate_same_proxy_keep_alive: Option<bool>,
@@ -1308,6 +1385,8 @@ async fn update_app_settings(
     .update_app_settings(
       &app,
       minimize_to_tray,
+      prevent_sleep,
+      telemetry_enabled,
       &global_shortcut,
       auto_approve,
       isolate_same_proxy_keep_alive,
@@ -1918,6 +1997,7 @@ async fn update_cloud_sync_config(
   auto_pull_on_resume: bool,
   auto_push_interval_mins: u16,
   auto_include_proxy: bool,
+  auto_include_full_config: Option<bool>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以配置云端自动同步".to_string());
@@ -1933,6 +2013,7 @@ async fn update_cloud_sync_config(
       auto_pull_on_resume,
       auto_push_interval_mins,
       auto_include_proxy,
+      auto_include_full_config,
     )
     .await
 }
@@ -1999,6 +2080,7 @@ async fn update_webdav_auto_sync(
   auto_pull_on_startup: bool,
   auto_push_interval_mins: u16,
   auto_include_proxy: bool,
+  auto_include_full_config: Option<bool>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以配置 WebDAV 自动同步".to_string());
@@ -2015,6 +2097,7 @@ async fn update_webdav_auto_sync(
       auto_pull_on_startup,
       auto_push_interval_mins,
       auto_include_proxy,
+      auto_include_full_config,
     )
     .await
 }
@@ -2027,6 +2110,7 @@ async fn export_sync_bundle(
   passphrase: String,
   include_proxy: Option<bool>,
   account_keys: Option<Vec<String>>,
+  include_full_config: Option<bool>,
 ) -> Result<ExportSyncBundleResponse, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以导出同步备份".to_string());
@@ -2037,6 +2121,7 @@ async fn export_sync_bundle(
       passphrase,
       include_proxy.unwrap_or(false),
       account_keys,
+      include_full_config.unwrap_or(false),
     )
     .await
 }
@@ -2049,12 +2134,19 @@ async fn import_sync_bundle(
   bundle_json: String,
   passphrase: String,
   include_proxy: Option<bool>,
+  include_full_config: Option<bool>,
 ) -> Result<ImportSyncBundleResponse, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以导入同步备份".to_string());
   }
   mgr
-    .import_sync_bundle(&app, bundle_json, passphrase, include_proxy.unwrap_or(false))
+    .import_sync_bundle(
+      &app,
+      bundle_json,
+      passphrase,
+      include_proxy.unwrap_or(false),
+      include_full_config.unwrap_or(false),
+    )
     .await
 }
 
@@ -2066,6 +2158,7 @@ async fn start_lan_sync_share(
   passphrase: Option<String>,
   include_proxy: Option<bool>,
   account_keys: Option<Vec<String>>,
+  include_full_config: Option<bool>,
 ) -> Result<LanSyncShareInfo, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以开启局域网同步".to_string());
@@ -2076,6 +2169,7 @@ async fn start_lan_sync_share(
       passphrase,
       include_proxy.unwrap_or(false),
       account_keys,
+      include_full_config.unwrap_or(false),
     )
     .await
 }
@@ -2088,6 +2182,7 @@ async fn start_relay_sync_share(
   relay_url: Option<String>,
   include_proxy: Option<bool>,
   account_keys: Option<Vec<String>>,
+  include_full_config: Option<bool>,
 ) -> Result<LanSyncShareInfo, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以开启加密中转同步".to_string());
@@ -2098,6 +2193,7 @@ async fn start_relay_sync_share(
       relay_url,
       include_proxy.unwrap_or(false),
       account_keys,
+      include_full_config.unwrap_or(false),
     )
     .await
 }
@@ -2122,12 +2218,19 @@ async fn pull_lan_sync_share(
   address: String,
   passphrase: String,
   include_proxy: Option<bool>,
+  include_full_config: Option<bool>,
 ) -> Result<ImportSyncBundleResponse, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以拉取局域网同步".to_string());
   }
   mgr
-    .pull_lan_sync_share(&app, address, passphrase, include_proxy.unwrap_or(false))
+    .pull_lan_sync_share(
+      &app,
+      address,
+      passphrase,
+      include_proxy.unwrap_or(false),
+      include_full_config.unwrap_or(false),
+    )
     .await
 }
 
@@ -2165,6 +2268,7 @@ async fn push_cloud_sync(
   passphrase: String,
   include_proxy: Option<bool>,
   account_keys: Option<Vec<String>>,
+  include_full_config: Option<bool>,
 ) -> Result<CloudSyncPushResult, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以上传云端同步".to_string());
@@ -2176,6 +2280,7 @@ async fn push_cloud_sync(
       passphrase,
       include_proxy.unwrap_or(false),
       account_keys,
+      include_full_config.unwrap_or(false),
     )
     .await
 }
@@ -2188,12 +2293,19 @@ async fn pull_cloud_sync(
   config: CloudSyncRequestConfig,
   passphrase: String,
   include_proxy: Option<bool>,
+  include_full_config: Option<bool>,
 ) -> Result<ImportSyncBundleResponse, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以拉取云端同步".to_string());
   }
   mgr
-    .pull_cloud_sync(&app, config, passphrase, include_proxy.unwrap_or(false))
+    .pull_cloud_sync(
+      &app,
+      config,
+      passphrase,
+      include_proxy.unwrap_or(false),
+      include_full_config.unwrap_or(false),
+    )
     .await
 }
 
@@ -2375,6 +2487,7 @@ async fn push_webdav_sync(
   passphrase: String,
   include_proxy: Option<bool>,
   account_keys: Option<Vec<String>>,
+  include_full_config: Option<bool>,
 ) -> Result<WebDavPushResult, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以上传 WebDAV 同步".to_string());
@@ -2389,6 +2502,7 @@ async fn push_webdav_sync(
       passphrase,
       include_proxy.unwrap_or(false),
       account_keys,
+      include_full_config.unwrap_or(false),
     )
     .await
 }
@@ -2404,6 +2518,7 @@ async fn pull_webdav_sync(
   filename: Option<String>,
   passphrase: String,
   include_proxy: Option<bool>,
+  include_full_config: Option<bool>,
 ) -> Result<ImportSyncBundleResponse, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以拉取 WebDAV 同步".to_string());
@@ -2417,6 +2532,7 @@ async fn pull_webdav_sync(
       filename,
       passphrase,
       include_proxy.unwrap_or(false),
+      include_full_config.unwrap_or(false),
     )
     .await
 }
@@ -2715,6 +2831,16 @@ async fn check_desktop_control_permissions(
 }
 
 #[tauri::command]
+async fn get_desktop_queue_status(
+  webview: tauri::Webview,
+) -> Result<desktop_tools::DesktopQueueStatus, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以查看控制队列状态".to_string());
+  }
+  Ok(desktop_tools::get_desktop_queue_status())
+}
+
+#[tauri::command]
 async fn open_desktop_permission_settings(
   webview: tauri::Webview,
   kind: String,
@@ -2906,6 +3032,11 @@ async fn get_community_qr(force: Option<bool>) -> Result<updater::CommunityQrInf
 }
 
 #[tauri::command]
+async fn get_special_thanks(force: Option<bool>) -> Result<updater::SpecialThanksInfo, String> {
+  updater::fetch_special_thanks(force.unwrap_or(false)).await
+}
+
+#[tauri::command]
 async fn window_control(
   app: AppHandle,
   webview: tauri::Webview,
@@ -2976,18 +3107,33 @@ fn resolve_default_app_data_dir() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(desktop)]
-fn try_forward_cue_callback_from_cli() -> bool {
-  use std::io::Write;
-
-  let mut args = std::env::args().skip(1);
-  let mut callback_url: Option<String> = None;
-  while let Some(arg) = args.next() {
-    if arg == "--cue-callback" {
-      callback_url = args.next();
-      break;
+fn extract_cue_callback_arg<I, S>(args: I) -> Option<String>
+where
+  I: IntoIterator<Item = S>,
+  S: AsRef<str>,
+{
+  let mut iter = args.into_iter();
+  while let Some(arg) = iter.next() {
+    let s = arg.as_ref().trim();
+    if s == "--cue-callback" {
+      if let Some(next) = iter.next() {
+        let val = next.as_ref().trim();
+        if !val.is_empty() {
+          return Some(val.to_string());
+        }
+      }
+    } else if s.starts_with("cuedev://") || s.starts_with("cue://") {
+      return Some(s.to_string());
     }
   }
-  let Some(raw_url) = callback_url else {
+  None
+}
+
+#[cfg(desktop)]
+fn try_forward_cue_callback_from_cli() -> bool {
+  use std::io::{Read, Write};
+
+  let Some(raw_url) = extract_cue_callback_arg(std::env::args().skip(1)) else {
     return false;
   };
   let Some(app_data_dir) = resolve_default_app_data_dir() else {
@@ -3002,18 +3148,29 @@ fn try_forward_cue_callback_from_cli() -> bool {
   let query = url::form_urlencoded::Serializer::new(String::new())
     .append_pair("url", &raw_url)
     .finish();
-  if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+  let mut stream_opt = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
+  if stream_opt.is_none() {
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    stream_opt = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
+  }
+  if let Some(mut stream) = stream_opt {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(3)));
     let req = format!(
       "GET /cue-callback?{query} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
     );
     let _ = stream.write_all(req.as_bytes());
     let _ = stream.flush();
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let mut resp = [0u8; 256];
+    let _ = stream.read(&mut resp);
   }
   true
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  let _ = rustls::crypto::ring::default_provider().install_default();
   #[cfg(desktop)]
   if try_forward_cue_callback_from_cli() {
     return;
@@ -3022,7 +3179,16 @@ pub fn run() {
   let builder = tauri::Builder::default();
 
   #[cfg(desktop)]
-  let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+  let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    if let Some(cb_url) = extract_cue_callback_arg(args.iter().map(|s| s.as_str())) {
+      if let Some(mgr) = app.try_state::<Arc<SessionManager>>() {
+        let mgr_cb = Arc::clone(&mgr);
+        let app_cb = app.clone();
+        tauri::async_runtime::spawn(async move {
+          mgr_cb.handle_cue_desktop_callback(&app_cb, &cb_url).await;
+        });
+      }
+    }
     if let Some(win) = app.get_window("main") {
       let _ = win.unminimize();
       let _ = win.show();
@@ -3131,19 +3297,24 @@ pub fn run() {
 
         let app_for_resize = app.handle().clone();
         let mgr_for_resize = Arc::clone(&session_mgr);
+        let resize_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
         main_window.on_window_event(move |event| match event {
           tauri::WindowEvent::Resized(_)
-          | tauri::WindowEvent::Moved(_)
           | tauri::WindowEvent::ScaleFactorChanged { .. } => {
             #[cfg(target_os = "macos")]
             if let Some(win) = app_for_resize.get_window("main") {
               let z = mgr_for_resize.ui_zoom_factor();
               platform::position_macos_traffic_lights(&win, 28.0 * z, 39.0 * z);
             }
+            let seq = resize_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+            let seq_ref = Arc::clone(&resize_seq);
             let app_inner = app_for_resize.clone();
             let mgr_inner = Arc::clone(&mgr_for_resize);
             tauri::async_runtime::spawn(async move {
-              mgr_inner.recompute_desktop_bounds(&app_inner).await;
+              tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+              if seq_ref.load(Ordering::SeqCst) == seq {
+                mgr_inner.recompute_desktop_bounds(&app_inner).await;
+              }
             });
           }
           tauri::WindowEvent::Focused(focused) => {
@@ -3163,6 +3334,7 @@ pub fn run() {
             }
           }
           tauri::WindowEvent::CloseRequested { api, .. } => {
+            mgr_for_resize.trigger_telemetry_flush();
             if !QUIT_REQUESTED.load(Ordering::SeqCst) && mgr_for_resize.minimize_to_tray_enabled() {
               api.prevent_close();
               mgr_for_resize.set_main_window_focused(false);
@@ -3237,6 +3409,7 @@ pub fn run() {
           site_adapters::sync_remote_adapters(adapters_dir).await;
         });
       }
+      session_mgr.start_observability_loop();
       tauri::async_runtime::spawn(async move {
         mgr_for_boot.run_startup_tasks(&app_for_boot).await;
       });
@@ -3273,6 +3446,8 @@ pub fn run() {
       cancel_dot_browser_login,
       complete_dot_oauth_callback,
       logout_dot_account,
+      start_gemini_browser_login,
+      cancel_gemini_browser_login,
       send_xiaodou_sms_code,
       login_xiaodou_sms_code,
       open_xiaodou_sso_login,
@@ -3350,6 +3525,7 @@ pub fn run() {
       delete_external_agent,
       fetch_openai_models,
       check_desktop_control_permissions,
+      get_desktop_queue_status,
       open_desktop_permission_settings,
       update_computer_use_settings,
       stop_desktop_control,
@@ -3369,6 +3545,7 @@ pub fn run() {
       check_for_updates,
       download_and_install_update,
       get_community_qr,
+      get_special_thanks,
       window_control,
       open_external_url,
       export_sync_bundle,
@@ -3402,6 +3579,11 @@ pub fn run() {
       delete_im_channel,
       start_wechat_ilink_qr_login,
       poll_wechat_ilink_qr_login,
+      record_telemetry_feature,
+      record_client_diagnostic_log,
+      build_diagnostic_preview,
+      export_diagnostic_bundle,
+      submit_diagnostic_report,
     ])
     .build(tauri::generate_context!())
     .expect("error while building tauri application")

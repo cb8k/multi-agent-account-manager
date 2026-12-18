@@ -162,19 +162,43 @@ pub fn build_openai_models_endpoint(base_url: &str) -> Result<String, String> {
 
 pub async fn fetch_openai_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
   let endpoint = build_openai_models_endpoint(base_url)?;
-  let client = crate::platform::new_reqwest_client_builder()
+  let client = crate::platform::new_reqwest_client_builder_with_alpn(true)
+    .http1_only()
+    .tcp_nodelay(true)
     .connect_timeout(Duration::from_secs(10))
     .timeout(Duration::from_secs(15))
     .build()
     .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
-  let mut req = client.get(&endpoint);
-  if !api_key.trim().is_empty() {
-    req = req.bearer_auth(api_key.trim());
-  }
-  let resp = req
-    .send()
-    .await
-    .map_err(|e| format!("拉取模型列表失败: {e}"))?;
+  let build_req = |cli: &reqwest::Client| {
+    let mut req = cli.get(&endpoint);
+    if !api_key.trim().is_empty() {
+      req = req.bearer_auth(api_key.trim());
+    }
+    req
+  };
+  let resp = match build_req(&client).send().await {
+    Ok(r) => r,
+    Err(first_err) if crate::protocol_client::is_retryable_transport_or_tls_error(&first_err) => {
+      let fresh = crate::platform::new_reqwest_client_builder_with_alpn(true)
+        .http1_only()
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(0)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("初始化 HTTP/1.1 客户端失败: {e}"))?;
+      build_req(&fresh)
+        .send()
+        .await
+        .map_err(|e| format!("拉取模型列表失败: {}", crate::protocol_client::format_reqwest_error(&e)))?
+    }
+    Err(e) => {
+      return Err(format!(
+        "拉取模型列表失败: {}",
+        crate::protocol_client::format_reqwest_error(&e)
+      ));
+    }
+  };
   let status = resp.status();
   let raw = resp
     .text()
@@ -419,7 +443,9 @@ where
   F: FnMut(String),
 {
   let endpoint = build_openai_endpoint(&agent.base_url);
-  let client = crate::platform::new_reqwest_client_builder()
+  let client = crate::platform::new_reqwest_client_builder_with_alpn(true)
+    .http1_only()
+    .tcp_nodelay(true)
     .connect_timeout(Duration::from_secs(15))
     .timeout(Duration::from_secs(120))
     .build()
@@ -444,18 +470,40 @@ where
   });
 
   let body_bytes = serde_json::to_vec(&body).map_err(|e| format!("序列化 API 请求失败: {e}"))?;
-  let mut req = client
-    .post(&endpoint)
-    .header(reqwest::header::CONTENT_TYPE, "application/json")
-    .body(body_bytes);
-  if !agent.api_key.trim().is_empty() {
-    req = req.bearer_auth(agent.api_key.trim());
-  }
+  let build_req = |cli: &reqwest::Client| {
+    let mut req = cli
+      .post(&endpoint)
+      .header(reqwest::header::CONTENT_TYPE, "application/json")
+      .body(body_bytes.clone());
+    if !agent.api_key.trim().is_empty() {
+      req = req.bearer_auth(agent.api_key.trim());
+    }
+    req
+  };
 
-  let mut resp = req
-    .send()
-    .await
-    .map_err(|e| format!("请求模型 API 失败: {e}"))?;
+  let mut resp = match build_req(&client).send().await {
+    Ok(r) => r,
+    Err(first_err) if crate::protocol_client::is_pre_send_connect_or_tls_error(&first_err) => {
+      let fresh_cli = crate::platform::new_reqwest_client_builder_with_alpn(true)
+        .http1_only()
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(0)
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("初始化 HTTP/1.1 API 客户端失败: {e}"))?;
+      build_req(&fresh_cli)
+        .send()
+        .await
+        .map_err(|e| format!("请求模型 API 失败: {}", crate::protocol_client::format_reqwest_error(&e)))?
+    }
+    Err(e) => {
+      return Err(format!(
+        "请求模型 API 失败: {}",
+        crate::protocol_client::format_reqwest_error(&e)
+      ));
+    }
+  };
 
   let status = resp.status();
   if !status.is_success() {
@@ -603,13 +651,15 @@ where
   FA: FnMut(DirectApprovalRequest) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>,
 {
   use crate::desktop_tools::{
-    classify_tool_risk, desktop_tool_schemas, execute_desktop_tool, is_emergency_stopped,
+    classify_tool_risk, desktop_tool_schemas, is_emergency_stopped,
     reset_emergency_stop, summarize_tool_call, DesktopToolRisk,
   };
 
   reset_emergency_stop();
   let endpoint = build_openai_endpoint(&agent.base_url);
-  let client = crate::platform::new_reqwest_client_builder()
+  let mut client = crate::platform::new_reqwest_client_builder_with_alpn(true)
+    .http1_only()
+    .tcp_nodelay(true)
     .connect_timeout(Duration::from_secs(15))
     .timeout(Duration::from_secs(120))
     .build()
@@ -787,17 +837,40 @@ where
       }
     }
     let body_bytes = serde_json::to_vec(&body).map_err(|e| format!("序列化请求失败: {e}"))?;
-    let mut req = client
-      .post(&endpoint)
-      .header(reqwest::header::CONTENT_TYPE, "application/json")
-      .body(body_bytes);
-    if !agent.api_key.trim().is_empty() {
-      req = req.bearer_auth(agent.api_key.trim());
-    }
-    let resp = req
-      .send()
-      .await
-      .map_err(|e| format!("请求模型 API 失败: {e}"))?;
+    let build_step_req = |cli: &reqwest::Client| {
+      let mut req = cli
+        .post(&endpoint)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body_bytes.clone());
+      if !agent.api_key.trim().is_empty() {
+        req = req.bearer_auth(agent.api_key.trim());
+      }
+      req
+    };
+    let resp = match build_step_req(&client).send().await {
+      Ok(r) => r,
+      Err(first_err) if crate::protocol_client::is_pre_send_connect_or_tls_error(&first_err) => {
+        let fresh_cli = crate::platform::new_reqwest_client_builder_with_alpn(true)
+          .http1_only()
+          .tcp_nodelay(true)
+          .pool_max_idle_per_host(0)
+          .connect_timeout(Duration::from_secs(15))
+          .timeout(Duration::from_secs(120))
+          .build()
+          .map_err(|e| format!("初始化 HTTP/1.1 API 客户端失败: {e}"))?;
+        client = fresh_cli;
+        build_step_req(&client)
+          .send()
+          .await
+          .map_err(|e| format!("请求模型 API 失败: {}", crate::protocol_client::format_reqwest_error(&e)))?
+      }
+      Err(e) => {
+        return Err(format!(
+          "请求模型 API 失败: {}",
+          crate::protocol_client::format_reqwest_error(&e)
+        ));
+      }
+    };
     let status = resp.status();
     let raw_json = resp
       .text()
@@ -1021,7 +1094,13 @@ where
             outbound_file: None,
           })
       } else if include_desktop_tools {
-        execute_desktop_tool(&tool_name, &args_val, settings).await
+        crate::desktop_tools::execute_desktop_tool_with_caller(
+          &tool_name,
+          &args_val,
+          settings,
+          Some("群聊成员"),
+        )
+        .await
       } else {
         Err("当前未开启桌面控制，仅允许调用已接入的 MCP 扩展工具。".to_string())
       };
