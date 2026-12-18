@@ -17,6 +17,39 @@ function localizeAccountAlias(alias: string | null | undefined): string {
   const clean = (alias ?? "").trim();
   return clean === "已登录账号" ? t("已登录账号") : (alias ?? "");
 }
+
+function trackFeature(feature: string): void {
+  const clean = feature.trim().toLowerCase().replace(/[^a-z0-9._-]/g, "_").slice(0, 64);
+  if (!clean) return;
+  void invoke("record_telemetry_feature", { feature: clean }).catch(() => {});
+}
+
+function logClientDiagnostic(level: "INFO" | "WARN" | "ERROR", category: string, message: string): void {
+  const trimmed = String(message ?? "").trim().slice(0, 500);
+  if (!trimmed) return;
+  void invoke("record_client_diagnostic_log", {
+    level,
+    category,
+    message: trimmed,
+  }).catch(() => {});
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("error", (ev) => {
+    const msg = ev?.error instanceof Error
+      ? `${ev.error.name}: ${ev.error.message}`
+      : String(ev?.message || "window error");
+    const loc = ev?.filename ? ` (${ev.filename}:${ev.lineno ?? 0})` : "";
+    logClientDiagnostic("ERROR", "frontend", `${msg}${loc}`);
+  });
+  window.addEventListener("unhandledrejection", (ev) => {
+    const reason = ev?.reason;
+    const msg = reason instanceof Error
+      ? `${reason.name}: ${reason.message}`
+      : String(reason ?? "unhandled rejection");
+    logClientDiagnostic("ERROR", "frontend", `unhandledrejection: ${msg}`);
+  });
+}
 import "./styles.css";
 import {
   attachLiquidLens,
@@ -52,6 +85,9 @@ import type {
   CustomProviderRecord,
   DesktopControlProgressPayload,
   DesktopPermissionStatus,
+  DesktopQueueStatus,
+  DiagnosticPreview,
+  DiagnosticSubmitResult,
   DirectChatTopic,
   DirectUploadAttachment,
   DownloadNoticeEvent,
@@ -105,6 +141,7 @@ import type {
   ScanQrResult,
   SelfHostedDeviceInfo,
   SiteAdaptersSnapshot,
+  SpecialThanksInfo,
   SubscriptionNode,
   SyncImportSummary,
   ThemeMode,
@@ -448,6 +485,8 @@ type ModalMode =
       cuMaxStepsDraft: number;
       cuBlocklistDraft: string;
       cuAllowRemoteControlDraft: boolean;
+      cuSerializeShellFileDraft: boolean;
+      cuQueueStatus?: DesktopQueueStatus | null;
       localBrainIdDraft: string;
       localBrainKeysDraft: string[];
       cuPerms?: DesktopPermissionStatus | null;
@@ -524,6 +563,13 @@ type ModalMode =
       kind: "settings";
       tab: SettingsTab;
       minimizeToTray: boolean;
+      preventSleep: boolean;
+      telemetryEnabled: boolean;
+      diagSummary: string;
+      diagPreview?: DiagnosticPreview | null;
+      diagBusy?: boolean;
+      diagResult?: DiagnosticSubmitResult | null;
+      diagError?: string | null;
       globalShortcut: string;
       autoApprove: boolean;
       isolateSameProxyKeepAlive: boolean;
@@ -567,6 +613,7 @@ type ModalMode =
       kind: "sync";
       tab: "lan" | "webdav" | "file";
       includeProxy: boolean;
+      includeFullConfig: boolean;
       selectedAccountKeys: string[];
       accountPickerExpanded: boolean;
       relayEnabled: boolean;
@@ -578,10 +625,11 @@ type ModalMode =
       lanPullPassDraft: string;
       lanPullBusy?: boolean;
       lanScanBusy?: boolean;
+      cloudMode: "official" | "self_hosted" | "webdav";
       cloudProvider: CloudSyncProvider;
       cloudDraftsByProvider?: Partial<
         Record<
-          CloudSyncProvider,
+          "official" | CloudSyncProvider,
           {
             url: string;
             username: string;
@@ -609,6 +657,7 @@ type ModalMode =
       cloudAutoPullOnResume: boolean;
       webdavAutoIntervalMins: number;
       webdavAutoIncludeProxy: boolean;
+      webdavAutoIncludeFullConfig: boolean;
       selfHostedAuthMode: "login" | "register";
       selfHostedPassDraft: string;
       selfHostedInviteDraft: string;
@@ -642,6 +691,7 @@ type ModalMode =
     }
   | { kind: "update" }
   | { kind: "community"; loading: boolean; data: CommunityQrInfo | null; error?: string }
+  | { kind: "thanks"; loading: boolean; data: SpecialThanksInfo | null; error?: string }
   | { kind: "sponsor" }
   | { kind: "cue-auth"; providerId?: ProviderId; uuid: string }
   | {
@@ -1506,6 +1556,8 @@ let cueShowTokenPaste = false;
 let cueDirectSending = false;
 let dotCallbackDraft = "";
 let dotShowManualPaste = false;
+let geminiCookieDraft = "";
+let geminiShowCookiePaste = false;
 type XiaodouQrState = {
   uuid: string;
   token: string;
@@ -1663,6 +1715,7 @@ let directSearchOpen = false;
 let directSearchQuery = "";
 let groupSearchOpen = false;
 let groupSearchQuery = "";
+let groupRoundExpanded = false;
 const cueDirectDrafts: Record<string, string> = {};
 const directAttachedFiles: Record<string, DirectDraftAttachment[]> = {};
 
@@ -1674,9 +1727,10 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   cue: { src: "/logos/cue.png", fullBleed: true },
   xiaodou: { src: "/logos/xiaodou.png", fullBleed: true },
   dot: { src: "/logos/dot.png", fullBleed: false },
+  gemini: { src: "/logos/gemini.svg", fullBleed: true },
 };
 
-const UNSUPPORTED_BUILTIN_PROVIDER_IDS = new Set(["grok", "instinct"]);
+const UNSUPPORTED_BUILTIN_PROVIDER_IDS = new Set(["grok", "instinct", "gemini"]);
 
 function isUnsupportedProvider(provider?: ProviderInfo | null): boolean {
   if (!provider) return false;
@@ -2118,6 +2172,7 @@ let nativeLanguageUpdate = Promise.resolve();
 
 function syncNativeLanguage(): Promise<void> {
   const language = getLanguage();
+  document.title = t("Cekindo Lab");
   nativeLanguageUpdate = nativeLanguageUpdate
     .then(() => invoke<void>("set_app_language", { language }))
     .catch(() => {});
@@ -2300,9 +2355,8 @@ async function refreshSnapshotForList(): Promise<void> {
   listRefreshLastMs = now;
   try {
     const fresh = await invoke<ManagerSnapshot>("get_manager_state");
-    if (fresh) {
-      snapshot = fresh;
-      syncViewModeFromSnapshot(snapshot);
+    if (fresh && acceptSnapshot(fresh)) {
+      syncViewModeFromSnapshot(fresh);
       rerenderPreservingScroll();
     }
   } catch {
@@ -2310,6 +2364,21 @@ async function refreshSnapshotForList(): Promise<void> {
   } finally {
     listRefreshInFlight = false;
   }
+}
+function isSnapshotNewerOrEqual(nextSnap: ManagerSnapshot): boolean {
+  return !(
+    snapshot &&
+    typeof snapshot.stateVersion === "number" &&
+    typeof nextSnap.stateVersion === "number" &&
+    nextSnap.stateVersion < snapshot.stateVersion
+  );
+}
+function acceptSnapshot(nextSnap: ManagerSnapshot): boolean {
+  if (!isSnapshotNewerOrEqual(nextSnap)) {
+    return false;
+  }
+  snapshot = nextSnap;
+  return true;
 }
 let proLicenseStatus: ProLicenseStatusSnapshot | null = null;
 let proPluginAvailable = false;
@@ -2425,12 +2494,16 @@ const DESKTOP_COLLAPSED_GROUPS_KEY = "maam.desktop.collapsedGroups";
 const DESKTOP_PINNED_IDS_KEY = "maam.desktop.pinnedIds";
 const DESKTOP_CHAT_SORT_MODE_KEY = "maam.desktop.chatSortMode";
 const DESKTOP_CHAT_ORDER_KEY = "maam.desktop.chatOrder";
+const CHAT_LAST_TOUCH_MS_KEY = "maam.chat.lastTouchMs";
 const DESKTOP_SIDEBAR_LAYOUT_KEY = "maam_desktop_sidebar_layout_v1";
 const DESKTOP_SPLIT_SOCIAL_KEY = "maam_desktop_split_social_v1";
 const DESKTOP_SPLIT_VIEW_MODE_KEY = "maam_desktop_split_view_mode_v1";
 const DESKTOP_SPLIT_WIDTH_KEY = "maam_desktop_split_width_v1";
 const DESKTOP_SPLIT_SOCIAL_LIST_KEY = "maam_desktop_split_social_list_v1";
+const DESKTOP_SOCIAL_SWITCH_MODE_KEY = "maam_desktop_social_switch_mode_v1";
+const DESKTOP_SOCIAL_ENABLED_KEY = "maam_desktop_social_enabled_v1";
 const SYNC_INCLUDE_PROXY_KEY = "maam_sync_include_proxy";
+const SYNC_INCLUDE_FULL_CONFIG_KEY = "maam_sync_include_full_config_v1";
 const DESKTOP_RAIL_DEFAULT_W = 60;
 const DESKTOP_RAIL_MIN_W = 52;
 const DESKTOP_RAIL_MAX_W = 124;
@@ -2705,7 +2778,7 @@ function clampUiZoomPercent(v?: number | null): number {
 
 function syncAndroidDocumentZoom(zoomPercent: number): void {
   if (snapshot?.platform !== "android") return;
-  const clamped = clampUiZoomPercent(zoomPercent);
+  const clamped = Math.max(75, Math.min(140, clampUiZoomPercent(zoomPercent)));
   document.documentElement.style.zoom = clamped === 100 ? "" : String(clamped / 100);
 }
 
@@ -2963,6 +3036,73 @@ let desktopSplitSocialListVisible = (() => {
   return typeof window !== "undefined" ? window.innerWidth >= 1120 : true;
 })();
 let desktopSplitSocialSearchQuery = "";
+type DesktopSocialSwitchMode = "split" | "rail";
+let desktopSocialEnabled = (() => {
+  try {
+    return localStorage.getItem(DESKTOP_SOCIAL_ENABLED_KEY) === "1";
+  } catch {
+    return false;
+  }
+})();
+let desktopSocialSwitchMode: DesktopSocialSwitchMode = (() => {
+  try {
+    return localStorage.getItem(DESKTOP_SOCIAL_SWITCH_MODE_KEY) === "rail" ? "rail" : "split";
+  } catch {
+    return "split";
+  }
+})();
+function setDesktopSocialEnabled(enabled: boolean): void {
+  if (desktopSocialEnabled === enabled) return;
+  desktopSocialEnabled = enabled;
+  try {
+    localStorage.setItem(DESKTOP_SOCIAL_ENABLED_KEY, enabled ? "1" : "0");
+  } catch {}
+  const rawSplitTab = findRawSplitExtensionTab();
+  if (!enabled) {
+    if (rawSplitTab && desktopTab === rawSplitTab.id) {
+      changeDesktopTab("chats");
+    }
+  } else if (desktopSocialSwitchMode === "split" && snapshot && isDesktopSplitSocialActive()) {
+    rawSplitTab?.onSplitActivate?.(buildDesktopExtensionContext(snapshot));
+  }
+  desktopRailAiPage = 0;
+  lastSyncedDesktopLayoutKey = "";
+  syncDesktopOverlayActive();
+  rerenderPreservingScroll();
+  syncDesktopLeftPaneWidthToBackend(true);
+}
+function setDesktopSocialSwitchMode(next: DesktopSocialSwitchMode): void {
+  if (desktopSocialSwitchMode === next) return;
+  desktopSocialSwitchMode = next;
+  try {
+    localStorage.setItem(DESKTOP_SOCIAL_SWITCH_MODE_KEY, next);
+  } catch {}
+  const splitTab = findSplitExtensionTab();
+  if (next === "rail") {
+    if (splitTab && desktopTab === "chats" && desktopSplitViewMode === "right") {
+      changeDesktopTab(splitTab.id);
+      if (snapshot) {
+        splitTab.onSelect?.(buildDesktopExtensionContext(snapshot));
+      }
+    }
+  } else {
+    if (splitTab && desktopTab === splitTab.id) {
+      changeDesktopTab("chats");
+      if (desktopSplitViewMode === "left") {
+        desktopSplitViewMode = "both";
+        saveDesktopSplitSocialState();
+      }
+    }
+    if (snapshot && splitTab && isDesktopSplitSocialActive()) {
+      splitTab.onSplitActivate?.(buildDesktopExtensionContext(snapshot));
+    }
+  }
+  desktopRailAiPage = 0;
+  lastSyncedDesktopLayoutKey = "";
+  syncDesktopOverlayActive();
+  rerenderPreservingScroll();
+  syncDesktopLeftPaneWidthToBackend(true);
+}
 function saveDesktopSplitSocialState(): void {
   try {
     localStorage.setItem(DESKTOP_SPLIT_VIEW_MODE_KEY, desktopSplitViewMode);
@@ -2979,12 +3119,22 @@ function changeDesktopTab(next: DesktopTab): void {
   }
 }
 
-function findSplitExtensionTab() {
+function findRawSplitExtensionTab() {
   return getDesktopExtensionTabs().find((tab) => typeof tab.renderSplitStage === "function");
+}
+
+function findSplitExtensionTab() {
+  return desktopSocialEnabled ? findRawSplitExtensionTab() : undefined;
+}
+
+function findRailExtensionTab() {
+  if (!desktopSocialEnabled) return undefined;
+  return getDesktopExtensionTabs().find((tab) => typeof tab.renderRailItems === "function");
 }
 
 function isDesktopSplitWorkspaceActive(): boolean {
   if (!snapshot || isMobilePlatform(snapshot.platform)) return false;
+  if (desktopSocialSwitchMode === "rail") return false;
   const splitTab = findSplitExtensionTab();
   if (!splitTab || desktopTab === splitTab.id || findDesktopExtensionTab(desktopTab)?.fullWidthStage) {
     return false;
@@ -3056,15 +3206,55 @@ let groupStoppingId = "";
 type DesktopChatSortMode = "manual" | "recent";
 function loadDesktopChatSortMode(): DesktopChatSortMode {
   try {
-    return localStorage.getItem(DESKTOP_CHAT_SORT_MODE_KEY) === "recent" ? "recent" : "manual";
+    return localStorage.getItem(DESKTOP_CHAT_SORT_MODE_KEY) === "manual" ? "manual" : "recent";
   } catch {
-    return "manual";
+    return "recent";
   }
 }
 function saveDesktopChatSortMode(mode: DesktopChatSortMode): void {
   try {
     localStorage.setItem(DESKTOP_CHAT_SORT_MODE_KEY, mode);
   } catch {}
+}
+function loadChatLastTouchMap(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(CHAT_LAST_TOUCH_MS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+let chatLastTouchMs: Record<string, number> = loadChatLastTouchMap();
+function touchChatActivity(entryId: string, ts = Date.now()): void {
+  if (!entryId || !Number.isFinite(ts) || ts <= 0) return;
+  if ((chatLastTouchMs[entryId] ?? 0) >= ts) return;
+  chatLastTouchMs[entryId] = ts;
+  const entries = Object.entries(chatLastTouchMs);
+  if (entries.length > 200) {
+    entries.sort((a, b) => b[1] - a[1]);
+    chatLastTouchMs = Object.fromEntries(entries.slice(0, 200));
+  }
+  try {
+    localStorage.setItem(CHAT_LAST_TOUCH_MS_KEY, JSON.stringify(chatLastTouchMs));
+  } catch {}
+}
+function latestMessageTimestamp(messages?: Array<{ createdAtMs?: number }>): number {
+  if (!messages || messages.length === 0) return 0;
+  let maxTs = 0;
+  for (const m of messages) {
+    if (typeof m.createdAtMs === "number" && m.createdAtMs > maxTs) {
+      maxTs = m.createdAtMs;
+    }
+  }
+  return maxTs;
 }
 function loadDesktopChatOrder(): string[] {
   try {
@@ -3081,6 +3271,15 @@ function saveDesktopChatOrder(order: string[]): void {
   } catch {}
 }
 
+function collectAllChatEntryIds(state: ManagerSnapshot | null | undefined): string[] {
+  if (!state) return [];
+  const ids: string[] = [];
+  for (const g of state.groupChats) ids.push(`group:${g.id}`);
+  for (const acc of state.accounts) ids.push(`acc:${acc.providerId}:${acc.uuid}`);
+  for (const ext of getDirectListExternalAgents(state)) ids.push(`ext:${ext.id}`);
+  return ids;
+}
+
 function sortChatEntries<
   T extends { id: string; pinned: boolean; orderRank: number; timeMs: number; activityMs: number }
 >(entries: T[]): void {
@@ -3093,7 +3292,6 @@ function sortChatEntries<
     if (ai !== undefined) return -1;
     if (bi !== undefined) return 1;
     if (a.orderRank !== b.orderRank) return a.orderRank - b.orderRank;
-    if (a.orderRank === 0) return b.timeMs - a.timeMs;
     return 0;
   };
   entries.sort((a, b) => {
@@ -3101,7 +3299,13 @@ function sortChatEntries<
     if (a.pinned) return compareManual(a, b);
     if (desktopChatSortMode === "recent") {
       if (a.activityMs !== b.activityMs) return b.activityMs - a.activityMs;
-      return compareManual(a, b);
+      const ai = orderIndexMap.get(a.id);
+      const bi = orderIndexMap.get(b.id);
+      if (ai !== undefined && bi !== undefined) return ai - bi;
+      if (ai !== undefined) return -1;
+      if (bi !== undefined) return 1;
+      if (a.timeMs !== b.timeMs) return b.timeMs - a.timeMs;
+      return a.orderRank - b.orderRank;
     }
     return compareManual(a, b);
   });
@@ -3111,6 +3315,10 @@ function applyChatOrderReorder(visibleIds: string[], reorderedVisible: string[])
   if (visibleIds.length === 0 || visibleIds.length !== reorderedVisible.length) return;
   const visibleSet = new Set(reorderedVisible);
   const baseOrder = [...desktopChatOrder];
+  const fullPool = snapshot ? collectAllChatEntryIds(snapshot) : visibleIds;
+  for (const id of fullPool) {
+    if (!baseOrder.includes(id)) baseOrder.push(id);
+  }
   for (const id of visibleIds) {
     if (!baseOrder.includes(id)) baseOrder.push(id);
   }
@@ -3137,8 +3345,10 @@ function computeDockNavAvailableHeight(selector = ".wx-left-rail.lg-dock-rail"):
   const rail = document.querySelector<HTMLElement>(selector);
   if (rail && rail.clientHeight > 120) {
     const footer = rail.querySelector<HTMLElement>(".wx-rail-footer");
-    const domain = rail.querySelector<HTMLElement>(".lg-dock-domain-switch");
-    const used = (footer?.offsetHeight ?? (isRight ? 186 : 236)) + (domain ? domain.offsetHeight + 8 : 0) + 28;
+    const domain = rail.querySelector<HTMLElement>(
+      ".lg-dock-domain-stack, .lg-dock-domain-switch, .wx-rail-dock-toggle"
+    );
+    const used = (footer?.offsetHeight ?? (isRight ? 194 : 236)) + (domain ? domain.offsetHeight + 8 : 0) + 40;
     const avail = Math.max(96, rail.clientHeight - used);
     if (isRight) lastSplitRightNavAvailHeight = avail;
     else lastDockNavAvailHeight = avail;
@@ -3146,7 +3356,7 @@ function computeDockNavAvailableHeight(selector = ".wx-left-rail.lg-dock-rail"):
   }
   if (isRight && lastSplitRightNavAvailHeight > 96) return lastSplitRightNavAvailHeight;
   if (!isRight && lastDockNavAvailHeight > 96) return lastDockNavAvailHeight;
-  return Math.max(120, window.innerHeight - 300);
+  return Math.max(96, window.innerHeight - (isRight ? 360 : 340));
 }
 
 let lastSyncedDesktopOverlayActive = false;
@@ -3160,9 +3370,7 @@ function unreadKeyForExtensionTarget(target: ExtensionUnreadTarget): string {
 function patchDesktopUnreadBadgesInDom(state: ManagerSnapshot | null): void {
   if (!state || isMobilePlatform(state.platform)) return;
   const splitActive = isDesktopSplitWorkspaceActive();
-  const railExtTab = getDesktopExtensionTabs().find(
-    (tab) => typeof tab.renderRailItems === "function"
-  );
+  const railExtTab = findRailExtensionTab();
   if (!splitActive && railExtTab && desktopTab === railExtTab.id) return;
   const unreadTotal = totalUnreadCount();
   const aiPills = buildChatPlatformFilterPills(state);
@@ -3279,7 +3487,7 @@ function syncDesktopOverlayActive(): void {
   lastSyncedDesktopOverlayActive = shouldHide;
   void invoke<ManagerSnapshot>("set_modal_active", { active: shouldHide })
     .then((nextSnap) => {
-      snapshot = nextSnap;
+      acceptSnapshot(nextSnap);
     })
     .catch(() => {});
 }
@@ -3294,7 +3502,7 @@ function canShowDesktopDrawer(): boolean {
         })()
       : 76
     : 0;
-  return desktopDrawerOpen && window.innerWidth - getDesktopLeftPaneWidth() - splitExtra >= 620;
+  return desktopDrawerOpen && window.innerWidth - getDesktopLeftPaneWidth() - splitExtra >= 605;
 }
 
 async function setDesktopDrawerOpen(open: boolean): Promise<void> {
@@ -3905,7 +4113,9 @@ function renderGroupAvatarGrid(
                 ? "xiaodou"
                 : pid === "dot"
                   ? "dot"
-                  : pid === "api" || pid === "cli"
+                  : pid === "gemini"
+                    ? "cue"
+                    : pid === "api" || pid === "cli"
                   ? "ext"
                   : "default";
       return `<span class="wx-gg-cell ${tone}">${escapeHtml(ch.toUpperCase())}</span>`;
@@ -3930,6 +4140,36 @@ async function openCommunityModal(force = false): Promise<void> {
   }
 }
 
+async function openSpecialThanksModal(force = false): Promise<void> {
+  await setModal({ kind: "thanks", loading: true, data: null });
+  try {
+    const data = await invoke<SpecialThanksInfo>("get_special_thanks", { force });
+    if (modal.kind === "thanks") {
+      modal = { kind: "thanks", loading: false, data };
+      rerenderPreservingScroll();
+    }
+  } catch (_err) {
+    if (modal.kind === "thanks") {
+      modal = {
+        kind: "thanks",
+        loading: false,
+        data: {
+          title: "特别感谢",
+          subtitle: "感谢每一位赞赏与支持「Cekindo Lab」的朋友",
+          footerTip: "排名不分先后，名单持续更新中；头像与昵称从远端配置实时同步。",
+          updatedAt: null,
+          qq: [],
+          wechat: [],
+          alipay: [],
+          binance: [],
+          source: "fallback"
+        }
+      };
+      rerenderPreservingScroll();
+    }
+  }
+}
+
 function renderAppLogoSvg(className: string): string {
   return `<svg class="${className}" viewBox="0 0 512 512" aria-label="Cekindo Lab" role="img"><rect x="20" y="20" width="472" height="472" rx="112" fill="#1556E8"/><rect x="127" y="130" width="302" height="210" rx="36" fill="#65DED0"/><rect x="83" y="172" width="302" height="210" rx="36" fill="#F7FAFF"/><circle cx="234" cy="247" r="33" fill="#1556E8"/><path d="M 167 333 C 167 308 190 290 220 290 H 248 C 278 290 301 308 301 333 Q 301 342 292 342 H 176 Q 167 342 167 333 Z" fill="#1556E8"/></svg>`;
 }
@@ -3941,6 +4181,16 @@ function normalizeCloudProviderUi(provider?: CloudSyncProvider | null): "self_ho
 function loadSavedIncludeProxy(fallback: boolean): boolean {
   try {
     const raw = localStorage.getItem(SYNC_INCLUDE_PROXY_KEY);
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+  } catch {
+  }
+  return fallback;
+}
+
+function loadSavedIncludeFullConfig(fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(SYNC_INCLUDE_FULL_CONFIG_KEY);
     if (raw === "1") return true;
     if (raw === "0") return false;
   } catch {
@@ -4011,9 +4261,7 @@ function renderDesktopLeftRail(state: ManagerSnapshot): string {
 
   const extCtx = buildDesktopExtensionContext(state);
   const splitActive = isDesktopSplitWorkspaceActive();
-  const railExtTab = getDesktopExtensionTabs().find(
-    (tab) => typeof tab.renderRailItems === "function"
-  );
+  const railExtTab = findRailExtensionTab();
   const showingExtRail = Boolean(!splitActive && railExtTab && desktopTab === railExtTab.id);
 
   const navAriaLabel = showingExtRail
@@ -4073,12 +4321,20 @@ function renderDesktopLeftRail(state: ManagerSnapshot): string {
   const extDomainIconSvg =
     railExtTab?.railIconSvg ||
     `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg>`;
+  const splitDockIconSvg = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/><polyline points="15 10 17 12 15 14"/><polyline points="9 10 7 12 9 14"/></svg>`;
+  const splitDockBtnHtml =
+    window.innerWidth >= 880
+      ? `<button class="wx-rail-dock-toggle" data-toggle-social-rail-dock="split" title="${tHtml("拆分到两侧（左 AI / 右社交）")}" aria-label="${tHtml("拆分到两侧")}" type="button">${splitDockIconSvg}</button>`
+      : "";
   const domainSwitchHtml =
     railExtTab && !splitActive
       ? `
-      <div class="lg-dock-domain-switch" role="tablist" aria-label="${tHtml("工作区切换")}">
-        <button class="lg-dock-domain-btn ${!showingExtRail ? "active" : ""}" data-dock-domain="ai" title="${tHtml("AI 助手")}" aria-label="${tHtml("AI 助手")}" type="button">${aiDomainIconSvg}</button>
-        <button class="lg-dock-domain-btn ${showingExtRail ? "active" : ""}" data-dock-domain="${escapeHtml(railExtTab.id)}" title="${escapeHtml(railExtTab.label(extCtx))}" aria-label="${escapeHtml(railExtTab.label(extCtx))}" type="button">${extDomainIconSvg}</button>
+      <div class="lg-dock-domain-stack">
+        <div class="lg-dock-domain-switch" role="tablist" aria-label="${tHtml("工作区切换")}">
+          <button class="lg-dock-domain-btn ${!showingExtRail ? "active" : ""}" data-dock-domain="ai" title="${tHtml("AI 助手")}" aria-label="${tHtml("AI 助手")}" type="button">${aiDomainIconSvg}</button>
+          <button class="lg-dock-domain-btn ${showingExtRail ? "active" : ""}" data-dock-domain="${escapeHtml(railExtTab.id)}" title="${escapeHtml(railExtTab.label(extCtx))}" aria-label="${escapeHtml(railExtTab.label(extCtx))}" type="button">${extDomainIconSvg}</button>
+        </div>
+        ${splitDockBtnHtml}
       </div>
     `
       : "";
@@ -4185,9 +4441,11 @@ function renderDesktopSplitRightRail(
   const navAriaLabel =
     socialExtTab.railAriaLabel?.(splitExtCtx) || socialExtTab.label(splitExtCtx);
   const expandIcon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+  const mergeLeftIcon = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><polyline points="16 9 13 12 16 15"/></svg>`;
   const rightVisible = isDesktopSplitRightVisible();
   return `
     <aside class="wx-rail wx-split-right-rail lg-dock-rail" data-wx-drag="1">
+      <button class="wx-rail-dock-toggle" data-toggle-social-rail-dock="rail" title="${tHtml("收归到左侧栏（合并双侧栏）")}" aria-label="${tHtml("收归到左侧栏")}" type="button">${mergeLeftIcon}</button>
       <nav class="wx-rail-nav" aria-label="${escapeHtml(navAriaLabel)}">
         ${visibleEntries.map((e) => e.html).join("")}
       </nav>
@@ -4246,10 +4504,11 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
   const winControls = renderWindowsCaptionControls(state.platform);
 
   const extCtx = buildDesktopExtensionContext(state);
-  const extTabs = getDesktopExtensionTabs();
+  const rawSplitTab = findRawSplitExtensionTab();
+  const extTabs = getDesktopExtensionTabs().filter((tab) => tab.id !== rawSplitTab?.id);
   const splitExtTab = findSplitExtensionTab();
   const activeExtTab = findDesktopExtensionTab(desktopTab);
-  const splitModeControlHtml = !splitExtTab || activeExtTab?.fullWidthStage
+  const splitModeControlHtml = !splitExtTab || activeExtTab?.fullWidthStage || desktopSocialSwitchMode === "rail"
     ? ""
     : desktopTab === splitExtTab.id
       ? `<button class="lg-topbar-chip" data-split-view-mode="both" title="${tHtml("回到左右分屏")}" type="button">${tHtml("分屏")}</button>`
@@ -4257,13 +4516,13 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
         <div class="glass-seg-pill wx-split-mode-seg" role="group" aria-label="${tHtml("分屏布局")}">
           <button class="glass-seg-btn ${desktopSplitViewMode === "left" ? "active" : ""}" data-split-view-mode="left" title="${tHtml("仅看左侧 AI（收起右侧）")}" type="button">${tHtml("助手")}</button>
           <button class="glass-seg-btn ${desktopSplitViewMode === "both" ? "active" : ""}" data-split-view-mode="both" title="${tHtml("左右分屏并行")}" type="button">${tHtml("分屏")}</button>
-          <button class="glass-seg-btn ${desktopSplitViewMode === "right" ? "active" : ""}" data-split-view-mode="right" title="${tHtml("仅看右侧内容（收起左侧）")}" type="button">${escapeHtml(splitExtTab.railLabel?.(extCtx) ?? splitExtTab.label(extCtx))}</button>
+          <button class="glass-seg-btn ${desktopSplitViewMode === "right" ? "active" : ""}" data-split-view-mode="right" title="${tHtml("仅看右侧内容（收起左侧）")}" type="button">${escapeHtml(t(splitExtTab.railLabel?.(extCtx) ?? splitExtTab.label(extCtx)))}</button>
         </div>
       `;
   const extTabsHtml = extTabs
     .map(
       (tab) =>
-        `<button class="lg-topbar-chip ${desktopTab === tab.id ? "active" : ""}" data-desktop-tab="${escapeHtml(tab.id)}" type="button">${escapeHtml(tab.label(extCtx))}</button>`
+        `<button class="lg-topbar-chip ${desktopTab === tab.id ? "active" : ""}" data-desktop-tab="${escapeHtml(tab.id)}" type="button">${escapeHtml(t(tab.label(extCtx)))}</button>`
     )
     .join("");
 
@@ -4454,7 +4713,7 @@ function renderChatPlatformFilterBar(state: ManagerSnapshot, variant: "desktop" 
   const pills = variant === "mobile" ? rawPills.filter((p) => !isUnsupportedProviderId(p.id, state)) : rawPills;
   const activeId = resolveEffectiveChatFilter(pills);
   return `
-    <div class="wx-chat-filter-bar ${variant === "mobile" ? "is-mobile" : ""}" role="tablist">
+    <div class="wx-chat-filter-bar ${variant === "mobile" ? "is-mobile" : ""}" ${variant === "mobile" ? `data-lg-lens-axis="x"` : ""} role="tablist">
       ${pills
         .map((p) => {
           const unsupported = isUnsupportedProviderId(p.id, state);
@@ -4520,7 +4779,8 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
       continue;
     }
     const lastMsg = g.messages[g.messages.length - 1];
-    const lastTs = lastMsg?.createdAtMs ?? g.createdAtMs;
+    const latestGroupTs = latestMessageTimestamp(g.messages);
+    const lastTs = latestGroupTs || (lastMsg?.createdAtMs ?? g.createdAtMs);
     const rawPreview = lastMsg
       ? lastMsg.content.trim()
         ? `${lastMsg.senderName || (lastMsg.role === "user" ? t("我") : "AI")}: ${lastMsg.content.trim()}`
@@ -4533,7 +4793,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
     const id = `group:${g.id}`;
     const pinned = desktopPinnedIds.has(id);
     const unread = getUnreadCount(unreadKeyForGroup(g.id));
-    const activityMs = lastMsg?.createdAtMs ?? 0;
+    const activityMs = Math.max(latestGroupTs, chatLastTouchMs[id] ?? 0);
 
     entries.push({
       id,
@@ -4604,10 +4864,11 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
     } else if (sidebarQuota) {
       preview = lightweight ? t("点击开始对话") : t("点击打开会话");
     }
-    const timeMs = lastDirect?.createdAtMs ?? acc.createdAtMs;
-    const timeText = lastDirect ? formatShortTime(lastDirect.createdAtMs) : "";
+    const latestDirectTs = latestMessageTimestamp(directChat?.messages);
+    const timeMs = latestDirectTs || acc.createdAtMs;
+    const timeText = latestDirectTs ? formatShortTime(latestDirectTs) : "";
     const unread = getUnreadCount(unreadKeyForAccount(acc.providerId, acc.uuid));
-    const activityMs = lastDirect?.createdAtMs ?? 0;
+    const activityMs = Math.max(latestDirectTs, chatLastTouchMs[id] ?? 0);
 
     entries.push({
       id,
@@ -4621,7 +4882,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
           <div class="wx-chat-avatar ${isAlertSub ? "warn" : ""}">
             ${(() => {
               const av = resolveAccountAvatarUrl(acc);
-              return av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`;
+              return av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`;
             })()}
             <span class="wx-micro-badge">${renderProviderLogo(prov, "wx-micro-logo")}</span>
             ${unread > 0 ? renderUnreadBadgeHtml(unread) : renderPresencePip(presence)}
@@ -4670,9 +4931,10 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
       : ext.kind === "openai_api"
         ? ext.model || ext.baseUrl || "OpenAI API"
         : [ext.command, ...ext.args].join(" ") || t("本地 CLI");
-    const timeMs = lastDirect?.createdAtMs ?? ext.createdAtMs;
-    const timeText = lastDirect ? formatShortTime(lastDirect.createdAtMs) : "";
-    const activityMs = lastDirect?.createdAtMs ?? 0;
+    const latestDirectTs = latestMessageTimestamp(directChat?.messages);
+    const timeMs = latestDirectTs || ext.createdAtMs;
+    const timeText = latestDirectTs ? formatShortTime(latestDirectTs) : "";
+    const activityMs = Math.max(latestDirectTs, chatLastTouchMs[id] ?? 0);
     const unread = getUnreadCount(unreadKeyForAccount(pid, ext.id));
 
     entries.push({
@@ -4856,7 +5118,7 @@ function renderDesktopContactsTab(
                                 <div class="wx-contact-avatar ${isAlertSub ? "warn" : ""}">
                                   ${(() => {
                                     const av = resolveAccountAvatarUrl(acc);
-                                    return av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`;
+                                    return av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`;
                                   })()}
                                   ${renderPresencePip(presence)}
                                 </div>
@@ -5190,7 +5452,7 @@ function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInf
   }
   const placeholder =
     extTab && extCtx
-      ? extTab.searchPlaceholder(extCtx)
+      ? t(extTab.searchPlaceholder(extCtx))
       : desktopTab === "chats"
         ? t("搜索会话、AI 或群聊...")
         : desktopTab === "contacts"
@@ -5201,7 +5463,7 @@ function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInf
 
   let plusTitle = t("快速新建");
   if (extTab && extCtx) {
-    plusTitle = extTab.plusTitle(extCtx);
+    plusTitle = t(extTab.plusTitle(extCtx));
   } else if (desktopTab === "notes") {
     plusTitle = t("新建笔记");
   } else if (desktopTab === "pools") {
@@ -5379,7 +5641,7 @@ function renderDesktopDetailDrawer(
                     <span class="wx-drawer-grid-avatar">
                       ${(() => {
                         const av = resolveAccountAvatarUrl(accRec);
-                        return av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" />` : `<span>${escapeHtml(ch.toUpperCase())}</span>`;
+                        return av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" data-avatar-fallback="${escapeHtml(ch.toUpperCase())}" />` : `<span>${escapeHtml(ch.toUpperCase())}</span>`;
                       })()}
                       ${mPresence ? renderPresencePip(mPresence) : ""}
                     </span>
@@ -5413,9 +5675,10 @@ function renderDesktopDetailDrawer(
     `;
   }
 
-  if (!state.activeAccount) return "";
-  if (isExternalProviderId(state.activeAccount.providerId)) {
-    const ext = findExternalAgent(state, state.activeAccount);
+  const targetKey = effectiveSwitchingKey(state) ?? state.activeAccount;
+  if (!targetKey) return "";
+  if (isExternalProviderId(targetKey.providerId)) {
+    const ext = findExternalAgent(state, targetKey);
     if (!ext) return "";
     const pinId = `ext:${ext.id}`;
     return `
@@ -5446,7 +5709,7 @@ function renderDesktopDetailDrawer(
     `;
   }
 
-  const acc = findAccountRecord(state, state.activeAccount);
+  const acc = findAccountRecord(state, targetKey);
   if (!acc) return "";
   const prov = state.providers.find((p) => p.id === acc.providerId);
   const quotaState = resolveQuotaState(acc);
@@ -5480,7 +5743,7 @@ function renderDesktopDetailDrawer(
             <span class="wx-drawer-name" title="${escapeHtml(localizeAccountAlias(acc.alias))}">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
             <span class="wx-brand-tag">${escapeHtml(prov ? localizeProviderShortName(prov) : acc.providerId)}</span>
           </div>
-          <div class="wx-drawer-kv"><span>${tHtml("运行模式")}</span><strong>${acc.providerId === "cue" || acc.providerId === "dot" ? t("⚡ 纯原生协议") : lightweight ? t("⚡ 轻量原生协议") : t("网页隔离模式")}</strong></div>
+          <div class="wx-drawer-kv"><span>${tHtml("运行模式")}</span><strong>${acc.providerId === "cue" || acc.providerId === "dot" || acc.providerId === "gemini" ? t("⚡ 纯原生协议") : lightweight ? t("⚡ 轻量原生协议") : t("网页隔离模式")}</strong></div>
           <div class="wx-drawer-kv"><span>${tHtml("账号状态")}</span><strong class="${presence.state === "offline" || presence.state === "limited" ? "text-warn" : ""}" title="${escapeHtml(`${presence.label}${presence.resetText ? ` (${presence.resetText})` : ""}`)}">${escapeHtml(presence.label)}${presence.resetText ? ` (${escapeHtml(presence.resetText)})` : ""}</strong></div>
           ${cookieExp ? `<div class="wx-drawer-kv"><span>Cookie</span><strong class="${cookieExp.tone === "critical" || cookieExp.tone === "expired" ? "text-warn" : ""}" title="${escapeHtml(cookieExp.tooltip)}">${escapeHtml(cookieExp.shortText)}</strong></div>` : ""}
         </div>
@@ -5537,6 +5800,13 @@ function renderDesktopDetailDrawer(
                  <button id="dot-logout-btn" class="wx-drawer-btn danger" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("退出当前账号")}</button>`
               : ""
           }
+          ${
+            acc.providerId === "gemini"
+              ? `<button id="gemini-open-browser-btn" class="wx-drawer-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("在外部浏览器打开")}</button>
+                 <button id="gemini-toggle-paste-btn" class="wx-drawer-btn" type="button">${tHtml("导入 / 更新 Cookie")}</button>
+                 <button id="gemini-logout-btn" class="wx-drawer-btn danger" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("退出当前账号")}</button>`
+              : ""
+          }
           <button class="wx-drawer-btn danger" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("移除该账号")}</button>
         </div>
       </div>
@@ -5585,8 +5855,11 @@ function renderDesktopStageArea(
     `;
   }
   const drawerOpen = canShowDesktopDrawer();
+  const switchingKey = effectiveSwitchingKey(state);
+  const stageTargetKey = switchingKey ?? state.activeAccount;
   const activeAcc = !isGroupsView ? findAccountRecord(state, state.activeAccount) : undefined;
-  const activeExt = !isGroupsView ? findExternalAgent(state, state.activeAccount) : undefined;
+  const stageTargetAcc = !isGroupsView ? findAccountRecord(state, stageTargetKey) : undefined;
+  const stageTargetExt = !isGroupsView ? findExternalAgent(state, stageTargetKey) : undefined;
   const activeGroup = isGroupsView
     ? (state.groupChats.find((g) => g.id === state.activeGroupId) ?? state.groupChats[0])
     : undefined;
@@ -5594,7 +5867,7 @@ function renderDesktopStageArea(
     !isGroupsView &&
     Boolean(activeAcc) &&
     !usesNativeDirectStage(activeAcc) &&
-    !effectiveSwitchingKey(state) &&
+    !switchingKey &&
     state.conflicts.length === 0;
   const winControls = "";
 
@@ -5660,7 +5933,7 @@ function renderDesktopStageArea(
     `;
   }
 
-  const hasTarget = isGroupsView ? Boolean(activeGroup) : Boolean(activeAcc || activeExt);
+  const hasTarget = isGroupsView ? Boolean(activeGroup) : Boolean(stageTargetAcc || stageTargetExt);
   const stageBodyHtml = isGroupsView ? renderGroupRightStage(state) : renderRightStage(state, provider);
   const splitCornerBtn = renderDesktopLeftStageSplitBtn();
   const drawerCornerBtn =
@@ -5844,6 +6117,7 @@ const BRAIN_PROTOCOL_PROVIDERS: ReadonlySet<ProviderId> = new Set([
   "cue",
   "xiaodou",
   "dot",
+  "gemini",
 ]);
 
 function getBrainProviderShortLabel(providerId: ProviderId, state?: ManagerSnapshot): string {
@@ -5852,6 +6126,7 @@ function getBrainProviderShortLabel(providerId: ProviderId, state?: ManagerSnaps
   if (providerId === "cue") return "Cue";
   if (providerId === "xiaodou") return t("小豆");
   if (providerId === "dot") return "Dot";
+  if (providerId === "gemini") return "Gemini";
   const prov = state?.providers.find((p) => p.id === providerId);
   return prov ? localizeProviderShortName(prov) : providerId;
 }
@@ -6234,10 +6509,181 @@ function resolveGroupMessageSenderName(state: ManagerSnapshot, msg: GroupChatMes
   return msg.senderName;
 }
 
+const cutoutAvatarCache = new Map<string, string>();
+const cutoutAvatarPending = new Set<string>();
+
+function isApngDataUrl(dataUrl: string): boolean {
+  if (!dataUrl.startsWith("data:image/png;base64,")) return false;
+  try {
+    const b64 = dataUrl.slice("data:image/png;base64,".length, "data:image/png;base64,".length + 128);
+    const pad = b64.length % 4 === 0 ? b64 : b64.slice(0, b64.length - (b64.length % 4));
+    return atob(pad).includes("acTL");
+  } catch {
+    return false;
+  }
+}
+
+function processMuseCutoutAvatarAsync(rawUrl: string): void {
+  if (cutoutAvatarCache.has(rawUrl) || cutoutAvatarPending.has(rawUrl)) return;
+  cutoutAvatarPending.add(rawUrl);
+  const img = new Image();
+  img.onload = () => {
+    try {
+      const size = 72;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("no ctx");
+      ctx.drawImage(img, 0, 0, size, size);
+      const imgData = ctx.getImageData(0, 0, size, size);
+      const px = imgData.data;
+      let borderTotal = 0;
+      let borderDark = 0;
+      const isDark = (i: number) =>
+        px[i + 3] > 20 && Math.max(px[i], px[i + 1], px[i + 2]) <= 20;
+      for (let x = 0; x < size; x++) {
+        for (const y of [0, size - 1]) {
+          const i = (y * size + x) * 4;
+          if (px[i + 3] > 20) {
+            borderTotal++;
+            if (isDark(i)) borderDark++;
+          }
+        }
+      }
+      for (let y = 1; y < size - 1; y++) {
+        for (const x of [0, size - 1]) {
+          const i = (y * size + x) * 4;
+          if (px[i + 3] > 20) {
+            borderTotal++;
+            if (isDark(i)) borderDark++;
+          }
+        }
+      }
+      let outUrl = rawUrl;
+      if (borderTotal >= 8 && borderDark / borderTotal >= 0.65) {
+        const total = size * size;
+        const visited = new Uint8Array(total);
+        const queue = new Int32Array(total);
+        let head = 0;
+        let tail = 0;
+        const pushIfBg = (x: number, y: number) => {
+          const p = y * size + x;
+          if (visited[p]) return;
+          const idx = p * 4;
+          if (px[idx + 3] === 0) {
+            visited[p] = 1;
+            queue[tail++] = p;
+            return;
+          }
+          const maxC = Math.max(px[idx], px[idx + 1], px[idx + 2]);
+          const minC = Math.min(px[idx], px[idx + 1], px[idx + 2]);
+          if (maxC <= 18 && maxC - minC <= 14) {
+            visited[p] = 1;
+            queue[tail++] = p;
+          }
+        };
+        for (let x = 0; x < size; x++) {
+          pushIfBg(x, 0);
+          pushIfBg(x, size - 1);
+        }
+        for (let y = 1; y < size - 1; y++) {
+          pushIfBg(0, y);
+          pushIfBg(size - 1, y);
+        }
+        while (head < tail) {
+          const p = queue[head++];
+          const x = p % size;
+          const y = (p - x) / size;
+          px[p * 4 + 3] = 0;
+          if (x > 0) pushIfBg(x - 1, y);
+          if (x + 1 < size) pushIfBg(x + 1, y);
+          if (y > 0) pushIfBg(x, y - 1);
+          if (y + 1 < size) pushIfBg(x, y + 1);
+        }
+        let minX = size, minY = size, maxX = -1, maxY = -1;
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const p = y * size + x;
+            const idx = p * 4;
+            if (!visited[p] && px[idx + 3] > 0) {
+              const touchesBg =
+                (x > 0 && visited[p - 1]) ||
+                (x + 1 < size && visited[p + 1]) ||
+                (y > 0 && visited[p - size]) ||
+                (y + 1 < size && visited[p + size]);
+              if (touchesBg) {
+                const maxC = Math.max(px[idx], px[idx + 1], px[idx + 2]);
+                if (maxC <= 38) {
+                  px[idx + 3] = Math.round(px[idx + 3] * Math.max(0.15, (maxC - 14) / 26));
+                }
+              }
+            }
+            if (px[idx + 3] > 24) {
+              if (x < minX) minX = x;
+              if (y < minY) minY = y;
+              if (x > maxX) maxX = x;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+        ctx.putImageData(imgData, 0, 0);
+        const outCanvas = document.createElement("canvas");
+        outCanvas.width = size;
+        outCanvas.height = size;
+        const outCtx = outCanvas.getContext("2d");
+        if (outCtx && maxX >= minX && maxY >= minY) {
+          const cx = (minX + maxX + 1) / 2;
+          const cy = (minY + maxY + 1) / 2;
+          const span = Math.max(maxX - minX + 1, maxY - minY + 1, Math.round(size * 0.4));
+          const padSpan = Math.min(size, Math.round(span * 1.12));
+          const half = padSpan / 2;
+          const sx0 = Math.max(0, Math.floor(cx - half));
+          const sy0 = Math.max(0, Math.floor(cy - half));
+          const sx1 = Math.min(size, Math.ceil(cx + half));
+          const sy1 = Math.min(size, Math.ceil(cy + half));
+          const sw = Math.max(1, sx1 - sx0);
+          const sh = Math.max(1, sy1 - sy0);
+          const scale = size / padSpan;
+          outCtx.drawImage(canvas, sx0, sy0, sw, sh, (sx0 - (cx - half)) * scale, (sy0 - (cy - half)) * scale, sw * scale, sh * scale);
+          const encoded = outCanvas.toDataURL("image/webp", 0.86) || outCanvas.toDataURL("image/png");
+          if (encoded.startsWith("data:image/")) outUrl = encoded;
+        }
+      }
+      if (cutoutAvatarCache.size > 64) cutoutAvatarCache.clear();
+      cutoutAvatarCache.set(rawUrl, outUrl);
+      if (outUrl !== rawUrl) {
+        document.querySelectorAll<HTMLImageElement>("img").forEach((el) => {
+          if (el.getAttribute("src") === rawUrl) el.src = outUrl;
+        });
+      }
+    } catch {
+      cutoutAvatarCache.set(rawUrl, rawUrl);
+    } finally {
+      cutoutAvatarPending.delete(rawUrl);
+    }
+  };
+  img.onerror = () => {
+    cutoutAvatarPending.delete(rawUrl);
+  };
+  img.src = rawUrl;
+}
+
 function resolveAccountAvatarUrl(
   acc?: { providerId?: string; avatarUrl?: string | null } | null
 ): string | undefined {
-  if (acc?.avatarUrl) return acc.avatarUrl;
+  if (acc?.avatarUrl) {
+    if (
+      acc.providerId === "muse" &&
+      acc.avatarUrl.startsWith("data:image/") &&
+      !isApngDataUrl(acc.avatarUrl)
+    ) {
+      const cached = cutoutAvatarCache.get(acc.avatarUrl);
+      if (cached) return cached;
+      processMuseCutoutAvatarAsync(acc.avatarUrl);
+    }
+    return acc.avatarUrl;
+  }
   if (acc?.providerId === "dot") return "/logos/dot.png";
   return undefined;
 }
@@ -6255,11 +6701,11 @@ function renderMemberAvatarNode(
     return `<div class="avatar ${extCls} ${escapeHtml(extraClass)}">${badge}</div>`;
   }
   const avUrl = resolveAccountAvatarUrl(acc);
-  if (avUrl) {
-    return `<div class="avatar has-photo ${escapeHtml(extraClass)}"><img src="${escapeHtml(avUrl)}" class="avatar-photo" alt="" draggable="false" /></div>`;
-  }
   const cls = acc ? acc.providerId : "custom";
   const initial = Array.from((acc?.alias || fallbackName).trim())[0]?.toUpperCase() || "#";
+  if (avUrl) {
+    return `<div class="avatar has-photo ${escapeHtml(extraClass)}"><img src="${escapeHtml(avUrl)}" class="avatar-photo" alt="" draggable="false" data-avatar-fallback="${escapeHtml(initial)}" /></div>`;
+  }
   return `<div class="avatar ${cls} ${escapeHtml(extraClass)}">${escapeHtml(initial)}</div>`;
 }
 
@@ -7137,9 +7583,10 @@ async function setModal(
     lastSyncedDesktopOverlayActive = nextOverlay;
     suppressStateChangedRenderDuringSetModal = true;
     try {
-      snapshot = await invoke<ManagerSnapshot>("set_modal_active", {
+      const nextSnap = await invoke<ManagerSnapshot>("set_modal_active", {
         active: nextOverlay,
       });
+      acceptSnapshot(nextSnap);
     } catch (err) {
       if (snapshot) {
         snapshot = { ...snapshot, notice: String(err) };
@@ -7194,8 +7641,9 @@ async function callCommand(
     try {
       const nextSnap = await invoke<ManagerSnapshot>(cmd, args);
       if (myGen !== navSwitchGen) return true;
-      snapshot = nextSnap;
-      syncViewModeFromSnapshot(snapshot);
+      if (acceptSnapshot(nextSnap)) {
+        syncViewModeFromSnapshot(snapshot!);
+      }
       return true;
     } catch (err) {
       if (myGen === navSwitchGen && snapshot) {
@@ -7213,8 +7661,10 @@ async function callCommand(
   if (isGroupSendCmd) {
     saveScrollPosition();
     try {
-      snapshot = await invoke<ManagerSnapshot>(cmd, args);
-      syncViewModeFromSnapshot(snapshot);
+      const nextSnap = await invoke<ManagerSnapshot>(cmd, args);
+      if (acceptSnapshot(nextSnap)) {
+        syncViewModeFromSnapshot(snapshot!);
+      }
       return true;
     } catch (err) {
       if (snapshot) {
@@ -7238,8 +7688,10 @@ async function callCommand(
     restoreScrollPosition();
   }
   try {
-    snapshot = await invoke<ManagerSnapshot>(cmd, args);
-    syncViewModeFromSnapshot(snapshot);
+    const nextSnap = await invoke<ManagerSnapshot>(cmd, args);
+    if (acceptSnapshot(nextSnap)) {
+      syncViewModeFromSnapshot(snapshot!);
+    }
     return true;
   } catch (err) {
     if (
@@ -7281,6 +7733,8 @@ function currentProvider(state: ManagerSnapshot): ProviderInfo {
 
 // Otto 定制：中文更新说明（每版加一行，key 为版本号不带 v）
 const UPDATE_NOTES_ZH: Record<string, string> = {
+  "0.9.4":
+    "• Gemini 正式接入：可作群成员协议直连，支持流式/附件/生图\n• 安卓 Cookie 保险库：修掉登录与迁移问题\n• 新增防睡眠开关\n• 各平台协议大修\n• 定制：遥测/诊断上报默认关",
   "0.9.0":
     "• 群聊协议大修：Muse 协议层、群聊执行、直连聊天重构\n• 新增文档附件抽取：本地读取 pdf/docx/xlsx 等附件文本\n• 默认同步不再指向作者服务器\n• 无新增系统权限，默认开关不变",
 };
@@ -7447,19 +7901,30 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const info = modal.data;
     const qqQrSrc = info?.qrDataUrl || "/community-qr.jpg";
     const wechatQrSrc = info?.wechatQrDataUrl || "/community-wechat-qr.jpg";
+    const qqQr2Src = info?.qr2DataUrl || "/community-qr-2.jpg";
+    const wechatQr2Src = info?.wechatQr2DataUrl || "/community-wechat-qr-2.jpg";
     const groupNumber = info?.wechatId || "1134249277";
+    const groupNumber2 = info?.qqGroup2 || "1130656944";
     const telegramUrl = info?.telegramUrl || "https://t.me/+MvesIGdQFGxiODk9";
     const qrBody = modal.loading
       ? `<div class="community-qr-placeholder"><div class="community-spinner"></div><span>${tHtml("正在获取最新交流群二维码…")}</span></div>`
       : `
         <div class="community-qr-grid">
           <div class="community-qr-item">
-            <div class="community-qr-label">${tHtml("QQ 交流群")}</div>
-            <div class="community-qr-frame"><img src="${escapeHtml(qqQrSrc)}" alt="${tHtml("QQ交流群二维码")}" class="community-qr-img" /></div>
+            <div class="community-qr-label">${tHtml("QQ 交流 2群")}</div>
+            <div class="community-qr-frame"><img src="${escapeHtml(qqQr2Src)}" alt="${tHtml("QQ 交流 2群")}" class="community-qr-img" /></div>
           </div>
           <div class="community-qr-item">
-            <div class="community-qr-label">${tHtml("微信交流群")}</div>
-            <div class="community-qr-frame"><img src="${escapeHtml(wechatQrSrc)}" alt="${tHtml("微信交流群二维码")}" class="community-qr-img" /></div>
+            <div class="community-qr-label">${tHtml("微信交流 2群")}</div>
+            <div class="community-qr-frame"><img src="${escapeHtml(wechatQr2Src)}" alt="${tHtml("微信交流 2群")}" class="community-qr-img" /></div>
+          </div>
+          <div class="community-qr-item">
+            <div class="community-qr-label">${tHtml("QQ 交流 1群")}</div>
+            <div class="community-qr-frame"><img src="${escapeHtml(qqQrSrc)}" alt="${tHtml("QQ 交流 1群")}" class="community-qr-img" /></div>
+          </div>
+          <div class="community-qr-item">
+            <div class="community-qr-label">${tHtml("微信交流 1群")}</div>
+            <div class="community-qr-frame"><img src="${escapeHtml(wechatQrSrc)}" alt="${tHtml("微信交流 1群")}" class="community-qr-img" /></div>
           </div>
         </div>
       `;
@@ -7470,9 +7935,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <div class="modal-title">${escapeHtml(t(info?.title || "加入「Cekindo Lab」AI交流群"))}</div>
           <div class="modal-desc">${escapeHtml(t(info?.subtitle || "问题反馈 · 许愿新 AI 平台适配 · 交流多账号玩法"))}</div>
           <div class="community-qr-stage">${qrBody}</div>
-          <div class="community-tip-box">${escapeHtml(t(info?.groupTip || "可扫码加入 QQ 群（群号 1134249277）或微信群，也可直接加入 Telegram 群组。"))}</div>
+          <div class="community-tip-box">${escapeHtml(t(info?.groupTip || "1群已满可加2群：QQ 2群 1130656944 / 1群 1134249277，或扫码加入微信群 / Telegram 群组。"))}</div>
           <div class="community-wechat-row">
-            <span>${tHtml("QQ 群号：")}<code>${escapeHtml(groupNumber)}</code></span>
+            <span>${tHtml("QQ 2群：")}<code>${escapeHtml(groupNumber2)}</code></span>
+            <button class="btn mini-test-btn" data-copy-wechat="${escapeHtml(groupNumber2)}" type="button">${tHtml("复制群号")}</button>
+            <span>${tHtml("QQ 1群：")}<code>${escapeHtml(groupNumber)}</code></span>
             <button id="community-copy-wechat-btn" class="btn mini-test-btn" data-copy-wechat="${escapeHtml(groupNumber)}" type="button">${tHtml("复制群号")}</button>
           </div>
           <div class="community-wechat-row">
@@ -7513,6 +7980,76 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <div class="community-tip-box">${tHtml("开源免费、纯属自愿，感谢每一份支持！")}</div>
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn primary" type="button">${tHtml("关闭")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  if (modal.kind === "thanks") {
+    const info = modal.data;
+    const renderThanksSection = (
+      title: string,
+      badgeCls: "qq" | "wechat" | "alipay" | "binance",
+      items: NonNullable<SpecialThanksInfo["wechat"]>
+    ) => {
+      const gridHtml =
+        items.length === 0
+          ? `<div class="thanks-empty">${tHtml("虚位以待，欢迎支持加入名单")}</div>`
+          : `
+            <div class="thanks-avatar-grid">
+              ${items
+                .map((item) => {
+                  const initial = Array.from(item.name.trim())[0]?.toUpperCase() || "★";
+                  const tip = item.note ? `${item.name} · ${item.note}` : item.name;
+                  return `
+                    <div class="thanks-avatar-card" title="${escapeHtml(tip)}">
+                      <div class="thanks-avatar-circle ${badgeCls}">
+                        ${
+                          item.avatarDataUrl
+                            ? `<img src="${escapeHtml(item.avatarDataUrl)}" alt="${escapeHtml(item.name)}" class="thanks-avatar-img" draggable="false" />`
+                            : `<span>${escapeHtml(initial)}</span>`
+                        }
+                      </div>
+                      <div class="thanks-avatar-name">${escapeHtml(item.name)}</div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          `;
+      return `
+        <div class="thanks-section">
+          <div class="thanks-section-head">
+            <span class="thanks-cat-badge ${badgeCls}">${escapeHtml(title)}</span>
+            <span class="thanks-cat-count">${tHtml("{0} 位", items.length)}</span>
+          </div>
+          ${gridHtml}
+        </div>
+      `;
+    };
+    const bodyHtml = modal.loading
+      ? `<div class="community-qr-placeholder"><div class="community-spinner"></div><span>${tHtml("正在拉取特别感谢名单…")}</span></div>`
+      : modal.error
+        ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(tBackend(modal.error))}</div>`
+        : `
+          <div class="thanks-sections-wrap">
+            ${renderThanksSection(t("QQ 用户"), "qq", info?.qq ?? [])}
+            ${renderThanksSection(t("微信用户"), "wechat", info?.wechat ?? [])}
+            ${renderThanksSection(t("支付宝用户"), "alipay", info?.alipay ?? [])}
+            ${renderThanksSection(t("币安用户"), "binance", info?.binance ?? [])}
+          </div>
+        `;
+    return `
+      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
+        <div class="modal-card thanks-modal-card">
+          <div class="modal-title">♥ ${escapeHtml(t(info?.title || "特别感谢"))}</div>
+          <div class="modal-desc">${escapeHtml(t(info?.subtitle || "感谢每一位赞赏与支持「Cekindo Lab」的朋友"))}</div>
+          ${bodyHtml}
+          <div class="community-tip-box">${escapeHtml(t(info?.footerTip || "排名不分先后，名单持续更新中；头像与昵称从远端配置实时同步。"))}</div>
+          ${info?.updatedAt ? `<div class="modal-hint">${tHtml("更新时间：{0}", escapeHtml(info.updatedAt))}</div>` : ""}
+          <div class="modal-footer">
+            <button id="modal-cancel-btn" class="btn" type="button">${tHtml("关闭")}</button>
+            <button id="thanks-refresh-btn" class="btn primary" type="button" ${modal.loading ? "disabled" : ""}>${modal.loading ? t("刷新中...") : t("刷新名单")}</button>
           </div>
         </div>
       </div>
@@ -7579,7 +8116,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                               ? t("小豆")
                               : acc.providerId === "dot"
                                 ? "Dot"
-                                : acc.providerId;
+                                : acc.providerId === "gemini"
+                                  ? "Gemini"
+                                  : acc.providerId;
                     const isCustom = isCustomProviderId(acc.providerId);
                     const authLabel = isCustom
                       ? t("免校验")
@@ -7702,11 +8241,25 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </div>
           </details>
         `;
-              const officialAcct =
-                shouldShowOfficialSyncPanel(state) && state.cloudAccount?.loggedIn
-                  ? state.cloudAccount
-                  : null;
-              if (officialAcct) {
+              const hasOfficial = Boolean(
+                state.cloudAccount?.loggedIn && state.cloudAccount.isOfficial
+              );
+              const officialAcct = hasOfficial ? state.cloudAccount : null;
+              const providerTabsHtml = hasOfficial
+                ? `
+            <div class="cloud-provider-tabs">
+              <button class="cloud-provider-tab ${syncModal.cloudMode === "official" ? "active" : ""}" data-cloud-mode="official" type="button" ${busyAny ? "disabled" : ""}>${tHtml("官方云同步")}</button>
+              <button class="cloud-provider-tab ${syncModal.cloudMode === "webdav" ? "active" : ""}" data-cloud-mode="webdav" type="button" ${busyAny ? "disabled" : ""}>WebDAV</button>
+              <button class="cloud-provider-tab ${syncModal.cloudMode === "self_hosted" ? "active" : ""}" data-cloud-mode="self_hosted" type="button" ${busyAny ? "disabled" : ""}>${tHtml("自建同步服务")}</button>
+            </div>
+        `
+                : `
+            <div class="cloud-provider-tabs">
+              <button class="cloud-provider-tab ${syncModal.cloudMode === "self_hosted" ? "active" : ""}" data-cloud-mode="self_hosted" type="button" ${busyAny ? "disabled" : ""}>${tHtml("自建同步服务")}</button>
+              <button class="cloud-provider-tab ${syncModal.cloudMode === "webdav" ? "active" : ""}" data-cloud-mode="webdav" type="button" ${busyAny ? "disabled" : ""}>WebDAV</button>
+            </div>
+        `;
+              if (syncModal.cloudMode === "official" && officialAcct) {
                 const shStatus = state.selfHostedSyncStatus;
                 const linkedToOfficial =
                   state.settings.webdav?.provider === "self_hosted" &&
@@ -7733,6 +8286,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   ((state.settings.webdav?.syncPassphrase ?? "").trim().length >= 4);
                 return `
           <div class="sync-section">
+            ${providerTabsHtml}
             <div class="self-hosted-status-card">
               <div class="self-hosted-status-head">
                 <div>
@@ -7757,6 +8311,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 <div class="sync-ops-row">
                   <button id="sync-sh-pull-events-btn" class="btn primary" type="button" ${busyAny ? "disabled" : ""}>${modal.selfHostedPullEventsBusy ? t("同步中...") : t("立即同步")}</button>
                   <button id="sync-webdav-push-btn" class="btn" type="button" ${busyAny ? "disabled" : ""}>${modal.webdavPushBusy ? t("上传中...") : t("上传快照")}</button>
+                  <button id="sync-webdav-pull-btn" class="btn" type="button" ${busyAny ? "disabled" : ""}>${modal.webdavPullBusy ? t("拉取中...") : t("拉取全量快照")}</button>
                 </div>
               `
                   : ""
@@ -7770,6 +8325,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <input id="sync-sh-realtime" type="checkbox" ${modal.selfHostedRealtimeEnabled ? "checked" : ""} ${busyAny ? "disabled" : ""} />
               <span>${tHtml("开启官方实时同步（消息 / 笔记 / 账号 / 加密附件）")}</span>
             </label>
+            <label class="sync-relay-toggle">
+              <input id="sync-webdav-auto-full" type="checkbox" ${modal.webdavAutoIncludeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
+              <span>${tHtml("后台自动备份包含全量配置（Cookie + 内置大脑 + MCP + 网关 / IM + 代理池）")}</span>
+            </label>
             <div class="sync-inline-row">
               <input id="sync-webdav-sync-pass" class="modal-input" type="password" maxlength="128" placeholder="${tHtml("设置端到端加密口令（至少 4 位，本机加密不传服务端）")}" value="${escapeHtml(modal.webdavSyncPassDraft)}" autocomplete="off" ${busyAny ? "disabled" : ""} />
               <button id="sync-webdav-auto-save-btn" class="btn primary" type="button" ${busyAny ? "disabled" : ""}>${modal.webdavAutoSaving ? t("保存中...") : syncActive ? t("保存设置") : t("开启官方同步")}</button>
@@ -7778,13 +8337,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           ${linkedToOfficial ? qrDetailsHtml(tHtml("跨设备一键绑定（二维码 / 配置串）"), false) : ""}
         `;
               }
-              const providerTabsHtml = `
-            <div class="cloud-provider-tabs">
-              <button class="cloud-provider-tab ${modal.cloudProvider === "self_hosted" ? "active" : ""}" data-cloud-provider="self_hosted" type="button" ${busyAny ? "disabled" : ""}>${tHtml("自建同步服务")}</button>
-              <button class="cloud-provider-tab ${modal.cloudProvider === "webdav" ? "active" : ""}" data-cloud-provider="webdav" type="button" ${busyAny ? "disabled" : ""}>WebDAV</button>
-            </div>
-        `;
-              if (modal.cloudProvider === "self_hosted") {
+              if (syncModal.cloudMode === "self_hosted") {
                 const shLoggedIn =
                   state.settings.webdav?.provider === "self_hosted" &&
                   Boolean(state.settings.webdav?.authToken);
@@ -7849,6 +8402,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <div class="sync-ops-row">
                 <button id="sync-sh-pull-events-btn" class="btn primary" type="button" ${busyAny ? "disabled" : ""}>${modal.selfHostedPullEventsBusy ? t("同步中...") : t("立即同步")}</button>
                 <button id="sync-webdav-push-btn" class="btn" type="button" ${busyAny ? "disabled" : ""}>${modal.webdavPushBusy ? t("上传中...") : t("上传快照")}</button>
+                <button id="sync-webdav-pull-btn" class="btn" type="button" ${busyAny ? "disabled" : ""}>${modal.webdavPullBusy ? t("拉取中...") : t("拉取全量快照")}</button>
                 <button id="sync-sh-devices-btn" class="btn" type="button" ${busyAny ? "disabled" : ""}>${modal.selfHostedDevicesBusy ? t("加载中...") : t("已登录设备")}</button>
                 <button id="sync-sh-logout-btn" class="btn danger" type="button" ${busyAny ? "disabled" : ""}>${modal.selfHostedLogoutBusy ? t("退出中...") : t("退出账号")}</button>
               </div>
@@ -7861,6 +8415,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <label class="sync-relay-toggle">
               <input id="sync-sh-realtime" type="checkbox" ${modal.selfHostedRealtimeEnabled ? "checked" : ""} ${busyAny ? "disabled" : ""} />
               <span>${tHtml("开启 WebSocket 毫秒级实时推拉（消息 / 笔记 / 账号 / 附件）")}</span>
+            </label>
+            <label class="sync-relay-toggle">
+              <input id="sync-webdav-auto-full" type="checkbox" ${modal.webdavAutoIncludeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
+              <span>${tHtml("后台自动备份包含全量配置（Cookie + 内置大脑 + MCP + 网关 / IM + 代理池）")}</span>
             </label>
             <div class="sync-inline-row">
               <input id="sync-webdav-sync-pass" class="modal-input" type="password" maxlength="128" placeholder="${tHtml("端到端加密口令（至少 4 位，本机加密不传服务端）")}" value="${escapeHtml(modal.webdavSyncPassDraft)}" autocomplete="off" ${busyAny ? "disabled" : ""} />
@@ -7945,6 +8503,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <input id="sync-webdav-auto-proxy" type="checkbox" ${modal.webdavAutoIncludeProxy ? "checked" : ""} ${busyAny ? "disabled" : ""} />
               <span>${tHtml("自动同步中包含代理与代理池配置")}</span>
             </label>
+            <label class="sync-relay-toggle">
+              <input id="sync-webdav-auto-full" type="checkbox" ${modal.webdavAutoIncludeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
+              <span>${tHtml("自动同步中包含全量配置（内置大脑 / MCP / 网关 / IM / 应用设置）")}</span>
+            </label>
             <div class="sync-inline-row">
               <label class="modal-desc" for="sync-webdav-auto-interval">${tHtml("定时同步间隔（分钟）")}</label>
               <select id="sync-webdav-auto-interval" class="modal-input webdav-interval-select" ${busyAny ? "disabled" : ""}>
@@ -8004,21 +8566,28 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card sync-modal-card">
-          <div class="modal-title">${tHtml("多端加密同步")}</div>
+          <div class="settings-mobile-head">
+            <div class="modal-title">${tHtml("多端加密同步")}</div>
+            <button id="sync-close-x-btn" class="ghost-icon-btn modal-close-x" type="button" aria-label="${tHtml("关闭")}" title="${tHtml("关闭")}" ${busyAny ? "disabled" : ""}>${ICON_WIN_CLOSE}</button>
+          </div>
           <div class="sync-tabs">
             <button id="sync-tab-lan" class="sync-tab-btn ${modal.tab === "lan" ? "active" : ""}" type="button" ${busyAny ? "disabled" : ""}>${tHtml("扫码 / 局域网")}</button>
             <button id="sync-tab-webdav" class="sync-tab-btn ${modal.tab === "webdav" ? "active" : ""}" type="button" ${busyAny ? "disabled" : ""}>${tHtml("云端自动同步")}</button>
             <button id="sync-tab-file" class="sync-tab-btn ${modal.tab === "file" ? "active" : ""}" type="button" ${busyAny ? "disabled" : ""}>${tHtml("加密备份文件")}</button>
           </div>
           <label class="sync-relay-toggle">
-            <input id="sync-include-proxy-toggle" type="checkbox" ${modal.includeProxy ? "checked" : ""} ${busyAny ? "disabled" : ""} />
-            <span>${tHtml("同步 / 导出时包含账号代理与代理池配置（默认关闭，跨设备建议关闭）")}</span>
+            <input id="sync-full-config-toggle" type="checkbox" ${modal.includeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
+            <span>${tHtml("一键全量备份 / 恢复（总开关：Cookie 登录态 + 内置大脑 + MCP + 网关 / IM + 代理池 + 应用设置）")}</span>
+          </label>
+          <label class="sync-relay-toggle">
+            <input id="sync-include-proxy-toggle" type="checkbox" ${(modal.includeProxy || modal.includeFullConfig) ? "checked" : ""} ${(busyAny || modal.includeFullConfig) ? "disabled" : ""} />
+            <span>${modal.includeFullConfig ? tHtml("已由全量总开关自动包含账号代理与代理池配置") : tHtml("同步 / 导出时包含账号代理与代理池配置（默认关闭，跨设备建议关闭）")}</span>
           </label>
           ${syncAccountPickerHtml}
           ${tabBody}
           ${
             summary
-              ? `<div class="sync-summary-box">${tHtml("同步成功：新增 {0} 个账号，更新 {1} 个账号，写入 {2} 个登录态{3}{4}{5}", summary.addedAccounts, summary.updatedAccounts, summary.importedCookieAccounts, summary.mergedGroups > 0 ? t("，合并 {0} 个群聊", summary.mergedGroups) : "", (summary.mergedProxyPools ?? 0) > 0 ? t("，合并 {0} 个代理池", summary.mergedProxyPools ?? 0) : "", summary.skippedCookieAccounts > 0 ? t("（{0} 个 Cookie 写入跳过）", summary.skippedCookieAccounts) : "")}</div>`
+              ? `<div class="sync-summary-box">${tHtml("同步成功：新增 {0} 个账号，更新 {1} 个账号，写入 {2} 个登录态{3}{4}{5}{6}", summary.addedAccounts, summary.updatedAccounts, summary.importedCookieAccounts, summary.mergedGroups > 0 ? t("，合并 {0} 个群聊", summary.mergedGroups) : "", (summary.mergedProxyPools ?? 0) > 0 ? t("，合并 {0} 个代理池", summary.mergedProxyPools ?? 0) : "", summary.restoredAppConfig ? t("，已恢复全量配置{0}", (summary.mergedMcpServers ?? 0) > 0 ? t("（含 {0} 个 MCP）", summary.mergedMcpServers ?? 0) : "") : "", summary.skippedCookieAccounts > 0 ? t("（{0} 个 Cookie 写入跳过）", summary.skippedCookieAccounts) : "")}</div>`
               : ""
           }
           ${modal.copyHint ? `<div class="modal-hint">${escapeHtml(tBackend(modal.copyHint))}</div>` : ""}
@@ -8076,7 +8645,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       { id: "automation", label: t("智能与保活") },
       { id: "notifications", label: t("消息提醒") },
       ...(!isMobile ? [{ id: "integrations" as const, label: t("扩展与通道") }] : []),
-      ...(supportsProxy || !isMobile ? [{ id: "network" as const, label: t("网络与诊断") }] : []),
+      { id: "network" as const, label: t("网络与诊断") },
     ];
     const requestedTab = modal.tab;
     const activeTab: SettingsTab = settingsTabs.some((tb) => tb.id === requestedTab)
@@ -8141,13 +8710,14 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         ${(() => {
           if (modal.translationEngine !== "muse_side_chat") return "";
           const selectedUuids = modal.translationMuseUuids;
-          const protoProviders = new Set(["muse", "hark", "cue", "xiaodou", "dot"]);
+          const protoProviders = new Set(["muse", "hark", "cue", "xiaodou", "dot", "gemini"]);
           const providerTagMap: Record<string, string> = {
             muse: "Muse",
             hark: "Hark",
             cue: "Cue",
             xiaodou: t("小豆"),
             dot: "Dot",
+            gemini: "Gemini",
           };
           const items: Array<{ id: string; tag: string; label: string }> = [];
           for (const a of state.accounts) {
@@ -8197,6 +8767,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       <label class="setting-row" for="modal-tray-checkbox">
         <span class="setting-label">${tHtml("关闭主窗口时最小化到系统托盘")}</span>
         <input id="modal-tray-checkbox" class="setting-checkbox" type="checkbox" ${modal.minimizeToTray ? "checked" : ""} ${saving ? "disabled" : ""} />
+      </label>
+      <label class="setting-row" for="modal-prevent-sleep-checkbox">
+        <span class="setting-label">${tHtml("防止电脑休眠（运行期间保持系统唤醒）")}</span>
+        <input id="modal-prevent-sleep-checkbox" class="setting-checkbox" type="checkbox" ${modal.preventSleep ? "checked" : ""} ${saving ? "disabled" : ""} />
       </label>
       <div class="setting-field">
         <div class="setting-field-head">
@@ -8490,6 +9064,47 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         </div>
       </div>
       ` : ""}
+      <div class="setting-field">
+        <label class="setting-row" for="modal-telemetry-enabled-checkbox">
+          <span class="setting-label">${tHtml("匿名使用统计（帮助改进常用功能与稳定性）")}</span>
+          <input id="modal-telemetry-enabled-checkbox" class="setting-checkbox" type="checkbox" ${modal.telemetryEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
+        </label>
+        <div class="modal-hint">${tHtml("仅上报功能计数、版本号与平台等匿名指标，不包含账号、Cookie、聊天记录、提示词或代理地址；取消勾选后立即停止统计。")}</div>
+      </div>
+      <div class="setting-field">
+        <div class="setting-field-head">
+          <span class="modal-desc">${tHtml("一键收集并上报脱敏日志")}</span>
+        </div>
+        <div class="modal-hint" style="margin-bottom:6px;">${tHtml("遇到闪退、掉线或报错时可手动收集运行日志；已自动剥离 Cookie、Token、密钥、邮箱、手机号与本机用户名，决不会自动上传。")}</div>
+        <input id="modal-diag-summary-input" class="modal-input" maxlength="300" placeholder="${tHtml("补充遇到的问题简述（选填，例如：macOS 切号闪退 / 群聊报 TLS 错误）")}" value="${escapeHtml(modal.diagSummary)}" ${saving || modal.diagBusy ? "disabled" : ""} />
+        <div class="preset-chips" style="margin-top:8px;">
+          <button id="modal-diag-preview-btn" class="btn mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${modal.diagBusy ? tHtml("生成中...") : tHtml("预览脱敏日志")}</button>
+          <button id="modal-diag-submit-btn" class="btn primary mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${tHtml("一键上报日志")}</button>
+          <button id="modal-diag-export-btn" class="btn mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${tHtml("导出本地日志")}</button>
+        </div>
+        ${modal.diagError ? `<div class="update-error-box" style="margin-top:8px;" role="alert">${escapeHtml(tBackend(modal.diagError))}</div>` : ""}
+        ${
+          modal.diagResult
+            ? `<div class="diag-result-box">
+                <div>
+                  ${modal.diagResult.reportId ? `<span>${tHtml("工单号：")}</span><code class="mono">${escapeHtml(modal.diagResult.reportId)}</code>` : ""}
+                  <div class="modal-hint" style="margin-top:2px;">${escapeHtml(tBackend(modal.diagResult.message))}</div>
+                </div>
+                ${modal.diagResult.reportId ? `<button id="modal-diag-copy-id-btn" class="btn mini-test-btn" type="button">${tHtml("复制工单号")}</button>` : ""}
+              </div>`
+            : ""
+        }
+        ${
+          modal.diagPreview
+            ? `<div class="diag-preview-box">
+                <div class="modal-hint">${tHtml("环境摘要（已脱敏）")}</div>
+                <pre class="diag-preview-pre">${escapeHtml(JSON.stringify(modal.diagPreview.meta, null, 2))}</pre>
+                <div class="modal-hint" style="margin-top:6px;">${tHtml("脱敏日志预览（{0} 行 · {1} KB）", modal.diagPreview.logLines, Math.max(0.1, Number((modal.diagPreview.byteSize / 1024).toFixed(1))))}</div>
+                <pre class="diag-preview-pre">${escapeHtml(modal.diagPreview.logsPreview || "(empty)")}</pre>
+              </div>`
+            : ""
+        }
+      </div>
     `;
 
     const appearanceTabHtml = `
@@ -8560,6 +9175,29 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           </div>
         </div>
       </div>
+      ${!isMobile && findRawSplitExtensionTab() ? `
+      <div class="appearance-section">
+        <label class="setting-row" style="padding:0;" for="appearance-social-enabled">
+          <div>
+            <div class="appearance-title">${tHtml("启用社交账号功能")}</div>
+            <div class="appearance-sub">${tHtml("开启后展示社交侧栏、指纹容器与协议接入入口；关闭可保持界面简洁")}</div>
+          </div>
+          <input id="appearance-social-enabled" class="setting-checkbox" type="checkbox" ${desktopSocialEnabled ? "checked" : ""} />
+        </label>
+        ${desktopSocialEnabled ? `
+        <div class="appearance-row-head" style="padding-top:10px;border-top:1px solid var(--wx-border);margin-top:8px;">
+          <div>
+            <div class="appearance-title">${tHtml("侧栏停靠位置")}</div>
+            <div class="appearance-sub">${tHtml("两侧分栏在宽屏默认并排显示；收归左侧栏将在左侧导航栏顶部切换，也可在侧栏顶部一键互切")}</div>
+          </div>
+          <div class="appearance-seg" role="group">
+            <button class="appearance-seg-btn ${desktopSocialSwitchMode === "split" ? "active" : ""}" data-appearance-social-switch="split" type="button">${tHtml("两侧分栏")}</button>
+            <button class="appearance-seg-btn ${desktopSocialSwitchMode === "rail" ? "active" : ""}" data-appearance-social-switch="rail" type="button">${tHtml("收归左侧栏")}</button>
+          </div>
+        </div>
+        ` : ""}
+      </div>
+      ` : ""}
       <div class="appearance-section">
         <label class="setting-row" style="padding:0;" for="appearance-reduce-motion">
           <div>
@@ -8588,7 +9226,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         ? notificationsTabHtml
         : activeTab === "integrations" && !isMobile
         ? integrationsTabHtml
-        : activeTab === "network" && (supportsProxy || !isMobile)
+        : activeTab === "network"
         ? networkTabHtml
         : generalTabHtml;
 
@@ -8620,7 +9258,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 </div>
               </aside>
               <div class="settings-content-col">
-                <div class="settings-content-head">${escapeHtml(activeTabObj.label)}</div>
+                <div class="settings-content-head">
+                  <span>${escapeHtml(activeTabObj.label)}</span>
+                  <button id="settings-close-x-btn" class="ghost-icon-btn modal-close-x" type="button" aria-label="${tHtml("关闭")}" title="${tHtml("关闭")}" ${saving ? "disabled" : ""}>${ICON_WIN_CLOSE}</button>
+                </div>
                 <div class="settings-tab-body" role="tabpanel">
                   ${tabBodyHtml}
                 </div>
@@ -8642,7 +9283,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card settings-modal-card">
-          <div class="modal-title">${t("应用设置")}</div>
+          <div class="settings-mobile-head">
+            <div class="modal-title">${t("应用设置")}</div>
+            <button id="settings-close-x-btn" class="ghost-icon-btn modal-close-x" type="button" aria-label="${tHtml("关闭")}" title="${tHtml("关闭")}" ${saving ? "disabled" : ""}>${ICON_WIN_CLOSE}</button>
+          </div>
           <div class="settings-tabs" role="tablist">
             ${settingsTabs
               .map(
@@ -9523,6 +10167,27 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           : `<div class="modal-desc">${tHtml("跨设备远程指令控制电脑仅限官方 Pro 同步服务；开源版与自建同步支持账号、Cookie、代理池、笔记与聊天记录同步。")}</div>`
       }
       ${macPermsHtml}
+      ${
+        isDesktop
+          ? `<div class="cu-perms-row">
+              <span class="cu-perm-pill ${bModal.cuQueueStatus?.busy ? "warn" : "ok"}">${
+                bModal.cuQueueStatus?.busy
+                  ? tHtml(
+                      "控制队列：执行中 {0} ({1}) · 排队 {2}",
+                      escapeHtml(bModal.cuQueueStatus.activeTool || "desktop"),
+                      escapeHtml(bModal.cuQueueStatus.activeCaller || "-"),
+                      bModal.cuQueueStatus.waitingCount ?? 0
+                    )
+                  : tHtml("控制队列：空闲")
+              }</span>
+              <button id="cu-refresh-queue-btn" class="mini-btn" type="button">${tHtml("刷新队列")}</button>
+            </div>
+            <label class="modal-check-row">
+              <input id="cu-serialize-shell-file-checkbox" class="setting-checkbox" type="checkbox" ${bModal.cuSerializeShellFileDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
+              <span>${tHtml("Shell 与文件读写也加入全局串行队列（防止多成员并发跑命令抢资源）")}</span>
+            </label>`
+          : ""
+      }
       <div class="cu-grid-row">
         <div class="cu-field">
           <label class="modal-desc" for="cu-approval-select">${tHtml("安全审批策略")}</label>
@@ -11314,7 +11979,11 @@ function renderAccountRowHtml(
     } else {
       const fallbackLabel = acc.autoAlias
         ? t("登录后自动同步额度")
-        : t("正在同步额度明细…");
+        : dashboardRefreshingAll || switching
+          ? t("正在同步额度明细…")
+          : acc.authState === "authenticated"
+            ? t("已登录")
+            : t("已就绪");
       const quotaLabel = acc.quotaText ? tBackend(acc.quotaText) : fallbackLabel;
       const isEmpty =
         acc.quotaPercent === 0 || Boolean(acc.quotaText?.includes("用尽"));
@@ -11493,6 +12162,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
       (m) => m.status === "queued" || m.status === "sending" || m.status === "streaming"
     );
     const lastMsg = g.messages[g.messages.length - 1];
+    const latestGroupTs = latestMessageTimestamp(g.messages);
     const lastSenderName = lastMsg ? resolveGroupMessageSenderName(state, lastMsg) : "";
     const preview = lastMsg
       ? lastMsg.status === "needs_auth"
@@ -11502,22 +12172,22 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
           : lastMsg.status === "queued"
             ? t("{0}: 排队等待回复…", lastSenderName)
             : lastMsg.content
-              ? `${lastSenderName}: ${lastMsg.content}`
+              ? `${lastMsg.senderName ? `${lastSenderName}: ` : ""}${lastMsg.content}`
               : lastMsg.media && lastMsg.media.length > 0
                 ? t("{0}: [附件 {1}]", lastSenderName, lastMsg.media.length)
                 : t("{0} 正在回复…", lastSenderName)
       : t("{0} 位成员 · 点击开始群聊", g.members.length);
-    const timeText = lastMsg ? formatShortTime(lastMsg.createdAtMs) : "";
+    const timeText = latestGroupTs ? formatShortTime(latestGroupTs) : "";
     const unread = getUnreadCount(unreadKeyForGroup(g.id));
     const id = `group:${g.id}`;
     const pinned = desktopPinnedIds.has(id);
-    const activityMs = lastMsg?.createdAtMs ?? 0;
+    const activityMs = Math.max(latestGroupTs, chatLastTouchMs[id] ?? 0);
 
     entries.push({
       id,
       pinned,
       orderRank: 0,
-      timeMs: lastMsg?.createdAtMs ?? g.createdAtMs,
+      timeMs: latestGroupTs || g.createdAtMs,
       activityMs,
       html: `
         <div class="wx-chat-row wx-mob-chat-row ${active ? "active" : ""} ${pinned ? "pinned" : ""}" data-select-group-id="${escapeHtml(g.id)}" data-chat-entry-id="${escapeHtml(id)}" data-chat-pinned="${pinned ? "1" : "0"}">
@@ -11544,11 +12214,10 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
   }
   }
 
-  for (const prov of state.providers) {
-    if (!prov.enabled) continue;
-    if (effectiveFilter !== "all" && effectiveFilter !== prov.id) continue;
-    const provAccs = state.accounts.filter((a) => a.providerId === prov.id);
-    for (const acc of provAccs) {
+  for (const acc of state.accounts) {
+    if (effectiveFilter !== "all" && effectiveFilter !== acc.providerId) continue;
+    const prov = providerMap.get(acc.providerId);
+    if (!prov || !prov.enabled) continue;
     if (
       q &&
       !acc.alias.toLowerCase().includes(q) &&
@@ -11589,24 +12258,25 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
       preview = lightweight ? t("点击开始对话") : t("点击打开会话");
     }
 
-    const timeText = lastMsg ? formatShortTime(lastMsg.createdAtMs) : "";
+    const latestDirectTs = latestMessageTimestamp(directChat?.messages);
+    const timeText = latestDirectTs ? formatShortTime(latestDirectTs) : "";
     const unread = getUnreadCount(unreadKeyForAccount(acc.providerId, acc.uuid));
     const id = `acc:${acc.providerId}:${acc.uuid}`;
     const pinned = desktopPinnedIds.has(id);
-    const activityMs = lastMsg?.createdAtMs ?? 0;
+    const activityMs = Math.max(latestDirectTs, chatLastTouchMs[id] ?? 0);
 
     entries.push({
       id,
       pinned,
       orderRank: 1,
-      timeMs: lastMsg?.createdAtMs ?? acc.createdAtMs,
+      timeMs: latestDirectTs || acc.createdAtMs,
       activityMs,
       html: `
         <div class="wx-chat-row wx-mob-chat-row ${active ? "active" : ""} ${pinned ? "pinned" : ""} ${switching ? "switching" : ""} ${presence.state === "limited" ? "is-limited" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-switch-uuid="${escapeHtml(acc.uuid)}" data-chat-entry-id="${escapeHtml(id)}" data-chat-pinned="${pinned ? "1" : "0"}">
           <div class="wx-chat-avatar ${isAlertSub ? "warn" : ""}">
             ${(() => {
               const av = resolveAccountAvatarUrl(acc);
-              return av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" draggable="false" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`;
+              return av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" draggable="false" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`;
             })()}
             <span class="wx-micro-badge">${renderProviderLogo(prov, "wx-micro-logo")}</span>
             ${unread > 0 ? renderUnreadBadgeHtml(unread) : renderPresencePip(presence)}
@@ -11634,7 +12304,6 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
         </div>
       `,
     });
-    }
   }
 
   for (const ext of getDirectListExternalAgents(state)) {
@@ -11659,16 +12328,22 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
       : ext.kind === "openai_api"
         ? ext.model || ext.baseUrl || "OpenAI API"
         : `${ext.command} ${ext.args.join(" ")}`.trim() || t("本地 CLI");
-    const timeText = lastMsg ? formatShortTime(lastMsg.createdAtMs) : "";
-    const id = `ext:${pid}:${ext.id}`;
-    const pinned = desktopPinnedIds.has(id);
-    const activityMs = lastMsg?.createdAtMs ?? 0;
+    const latestDirectTs = latestMessageTimestamp(directChat?.messages);
+    const timeText = latestDirectTs ? formatShortTime(latestDirectTs) : "";
+    const id = `ext:${ext.id}`;
+    const legacyId = `ext:${pid}:${ext.id}`;
+    const pinned = desktopPinnedIds.has(id) || desktopPinnedIds.has(legacyId);
+    const activityMs = Math.max(
+      latestDirectTs,
+      chatLastTouchMs[id] ?? 0,
+      chatLastTouchMs[legacyId] ?? 0
+    );
 
     entries.push({
       id,
       pinned,
       orderRank: 2,
-      timeMs: lastMsg?.createdAtMs ?? ext.createdAtMs,
+      timeMs: latestDirectTs || ext.createdAtMs,
       activityMs,
       html: `
         <div class="wx-chat-row wx-mob-chat-row ${pinned ? "pinned" : ""}" data-mobile-ext-chat-id="${escapeHtml(ext.id)}" data-chat-entry-id="${escapeHtml(id)}" data-chat-pinned="${pinned ? "1" : "0"}">
@@ -12226,7 +12901,7 @@ function renderDesktopControlFloatingBar(): string {
 
 function usesNativeDirectStage(acc: AccountRecord | undefined): boolean {
   if (!acc) return false;
-  if (acc.providerId === "cue" || acc.providerId === "dot") return true;
+  if (acc.providerId === "cue" || acc.providerId === "dot" || acc.providerId === "gemini") return true;
   if (acc.providerId === "xiaodou") {
     return Boolean(acc.lightweightChat) || isMobilePlatform(snapshot?.platform);
   }
@@ -12948,7 +13623,8 @@ function renderNativeDirectStageCard(
   const isCue = acc.providerId === "cue";
   const isXiaodou = acc.providerId === "xiaodou";
   const isDot = acc.providerId === "dot";
-  const isPureNative = isCue || isXiaodou || isDot;
+  const isGemini = acc.providerId === "gemini";
+  const isPureNative = isCue || isXiaodou || isDot || isGemini;
   const canSwitchWebView = !isPureNative || (isXiaodou && !isMobilePlatform(state.platform));
   const supportsNativeSheet =
     state.platform === "macos" ||
@@ -12999,6 +13675,22 @@ function renderNativeDirectStageCard(
           <textarea id="dot-callback-input" class="modal-textarea compact-cookie-textarea" rows="2" placeholder="${tHtml("粘贴 http://localhost:1455/auth/callback?code=... 或 Access Token")}" ${cueStageBusy ? "disabled" : ""}>${escapeHtml(dotCallbackDraft)}</textarea>
           <div class="cue-token-actions">
             <button id="dot-complete-callback-btn" class="btn mini-test-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${cueStageBusy ? t("验证中...") : t("验证并写入")}</button>
+          </div>
+        </div>
+      `
+      : "";
+
+  const geminiPasteSection =
+    isGemini && geminiShowCookiePaste
+      ? `
+        <div class="cue-token-box">
+          <div class="cue-token-head">
+            <span>${tHtml("导入 / 更新 Gemini Cookie")}</span>
+            <button id="gemini-toggle-paste-btn" class="mini-link-btn" type="button">${tHtml("收起")}</button>
+          </div>
+          <textarea id="gemini-cookie-input" class="modal-textarea compact-cookie-textarea" rows="3" placeholder="${tHtml("粘贴包含 __Secure-1PSID / __Secure-1PSIDTS 的 Cookie（Header / Netscape / JSON）")}" ${cueStageBusy ? "disabled" : ""}>${escapeHtml(geminiCookieDraft)}</textarea>
+          <div class="cue-token-actions">
+            <button id="gemini-import-cookie-btn" class="btn mini-test-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${cueStageBusy ? t("验证中...") : t("验证并更新")}</button>
           </div>
         </div>
       `
@@ -13169,7 +13861,9 @@ function renderNativeDirectStageCard(
           ? `<div class="cue-direct-drawer">${pasteSection}</div>`
           : isDot && dotShowManualPaste
             ? `<div class="cue-direct-drawer">${dotPasteSection}</div>`
-            : "",
+            : isGemini && geminiShowCookiePaste
+              ? `<div class="cue-direct-drawer">${geminiPasteSection}</div>`
+              : "",
       emptyTitle: isPureNative
         ? t("{0} 原生单聊已就绪", localizeProviderShortName(provider))
         : t("{0} 原生轻量单聊已就绪", localizeProviderShortName(provider)),
@@ -13179,7 +13873,9 @@ function renderNativeDirectStageCard(
           ? t("已直连小豆 App 原生协议，支持实时流式单聊与多 Agent 群聊协作；无需打开任何网页。")
           : isDot
             ? t("已通过 OpenAI 官方 OAuth 授权直连 ChatGPT Dot，支持实时流式单聊与多 AI 群聊协同；无需打开网页。")
-            : t("当前已关闭右侧网页视图以节省内存并避免跳转遮挡；涉及授权确认或复杂网页操作时，可随时点击右上角「切回网页端」。"),
+            : isGemini
+              ? t("已接入 Gemini 原生协议（无内置 WebView 避免封控），支持流式对话、附件上传、多图生成与群聊协同。")
+              : t("当前已关闭右侧网页视图以节省内存并避免跳转遮挡；涉及授权确认或复杂网页操作时，可随时点击右上角「切回网页端」。"),
       isModal,
       canSwitchWebView,
       logoutBtnHtml: isDesktopBar
@@ -13190,8 +13886,77 @@ function renderNativeDirectStageCard(
             ? `<button id="xiaodou-logout-btn" class="btn danger-outline" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("退出")}</button>`
             : isDot
               ? `<button id="dot-logout-btn" class="btn danger-outline" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("退出")}</button>`
-              : "",
+              : isGemini
+                ? `<button id="gemini-logout-btn" class="btn danger-outline" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("退出")}</button>`
+                : "",
     });
+  }
+
+  if (isGemini) {
+    const isWaiting = state.geminiBrowserWaitingUuid === acc.uuid;
+    const isMobile = isMobilePlatform(state.platform);
+    const geminiManualBoxHtml =
+      geminiShowCookiePaste || isMobile
+        ? `
+          <div class="cue-token-box">
+            <div class="cue-token-head">
+              <span>${tHtml("导入 Cookie（需含 __Secure-1PSID / __Secure-1PSIDTS）")}</span>
+              ${!isMobile ? `<button id="gemini-toggle-paste-btn" class="mini-link-btn" type="button">${tHtml("收起")}</button>` : ""}
+            </div>
+            <textarea id="gemini-cookie-input" class="modal-textarea compact-cookie-textarea" rows="3" placeholder="${tHtml("粘贴 Cookie 请求头（__Secure-1PSID=...; __Secure-1PSIDTS=...）、Netscape cookies.txt 或 JSON 数组...")}" ${cueStageBusy ? "disabled" : ""}>${escapeHtml(geminiCookieDraft)}</textarea>
+            <div class="cue-stage-actions">
+              <button id="gemini-import-cookie-btn" class="btn primary" type="button" ${cueStageBusy ? "disabled" : ""}>${cueStageBusy ? t("验证中...") : t("导入 Cookie 并验证")}</button>
+              ${isMobile ? `<button id="gemini-open-browser-btn" class="btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("在外部浏览器打开 Gemini")}</button>` : ""}
+            </div>
+          </div>
+        `
+        : "";
+    return `
+      <div class="${isModal ? "modal-card cue-stage-modal" : "stage-card cue-stage-card"}" data-gemini-uuid="${escapeHtml(acc.uuid)}">
+        ${isModal ? `<div class="cue-modal-top"><span class="cue-modal-title">${tHtml("Gemini · 原生协议账号")}</span><button id="modal-cancel-btn" class="ghost-icon-btn" type="button" aria-label="${tHtml("关闭")}">✕</button></div>` : ""}
+        ${
+          isWaiting
+            ? `<div class="stage-logo-orbit"><span class="stage-orbit-ring"></span>${avatarHtml}</div>`
+            : avatarHtml
+        }
+        <div class="cue-stage-heading">
+          <div class="placeholder-title">${escapeHtml(localizeAccountAlias(acc.alias))}</div>
+          ${authBadge}
+        </div>
+        <div class="placeholder-desc">
+          ${
+            isMobile
+              ? t("为防止内置 WebView 触发 Google 风控封号，Gemini 采用纯原生协议直连。请在系统浏览器登录 gemini.google.com 后导入 Cookie 接入，建议固定代理线路使用。")
+              : isWaiting
+                ? t("已在系统默认浏览器打开 Google 账号选择页，选择已登录账号进入 Gemini 后将自动回填 Cookie。")
+                : t("为防止内置 WebView 触发 Google 风控封号，Gemini 采用纯原生协议直连。点击下方按钮将在系统默认浏览器打开 Google 账号选择页，可直接选择已登录账号并自动回填 Cookie。")
+          }
+        </div>
+        ${isWaiting ? `<div class="progress-track"><div class="progress-bar"></div></div>` : ""}
+        <div class="cue-meta-rows">
+          ${effectiveProxy ? `<div class="modal-hint">${tHtml("协议代理：")}<code>${escapeHtml(effectiveProxy)}</code></div>` : ""}
+        </div>
+        ${cueStageError ? `<div class="update-error-box" role="alert">${escapeHtml(tBackend(cueStageError))}</div>` : ""}
+        ${
+          !isMobile
+            ? `
+              <div class="cue-stage-actions">
+                ${
+                  isWaiting
+                    ? `<button id="gemini-start-browser-login-btn" class="btn primary" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("重新打开登录页")}</button>
+                       <button id="gemini-cancel-browser-login-btn" class="btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("取消等待")}</button>`
+                    : `<button id="gemini-start-browser-login-btn" class="btn primary" type="button" ${cueStageBusy ? "disabled" : ""}>${cueStageBusy ? t("正在启动登录浏览器...") : t("在外部浏览器登录 Gemini")}</button>
+                       <button id="gemini-toggle-paste-btn" class="btn" type="button">${tHtml("手动粘贴 Cookie")}</button>`
+                }
+              </div>
+              ${isWaiting && !geminiShowCookiePaste ? `<div class="cue-stage-actions"><button id="gemini-toggle-paste-btn" class="mini-link-btn" type="button">${tHtml("无法自动吸取？手动粘贴 Cookie")}</button></div>` : ""}
+            `
+            : ""
+        }
+        ${geminiManualBoxHtml}
+        <div class="cue-stage-danger-row"><button class="mini-link-btn danger" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("移除该账号")}</button></div>
+      </div>
+    `;
   }
 
   if (isDot) {
@@ -13515,6 +14280,22 @@ function renderRightStage(state: ManagerSnapshot, provider: ProviderInfo): strin
     }
   }
 
+  if (provider.id === "gemini" && state.activeAccount?.providerId === "gemini") {
+    const activeGemini = state.accounts.find(
+      (a) => a.providerId === "gemini" && a.uuid === state.activeAccount?.uuid
+    );
+    if (activeGemini && usesNativeDirectStage(activeGemini)) {
+      if (activeGemini.authState === "authenticated") {
+        return renderNativeDirectStageCard(state, provider, activeGemini, false);
+      }
+      return `
+        <main class="right-placeholder">
+          ${renderNativeDirectStageCard(state, provider, activeGemini, false)}
+        </main>
+      `;
+    }
+  }
+
   if (
     (provider.id === "hark" || provider.id === "muse") &&
     state.activeAccount?.providerId === provider.id
@@ -13648,6 +14429,8 @@ async function openBrainModal(initialTab: "model" | "computer" | "mcp" | "gatewa
       "System Settings",
     ]).join("\n"),
     cuAllowRemoteControlDraft: Boolean(cu?.allowRemoteControl),
+    cuSerializeShellFileDraft: Boolean(cu?.serializeShellAndFile),
+    cuQueueStatus: null,
     localBrainIdDraft: brain?.id ?? defaultBrainId,
     localBrainKeysDraft: [...(cu?.localBrainAgentKeys ?? [])],
     cuPerms: null,
@@ -13677,8 +14460,9 @@ async function openBrainModal(initialTab: "model" | "computer" | "mcp" | "gatewa
   await setModal(targetModal);
   if (!isMobilePlatform(snapshot?.platform)) {
     try {
-      const [perms, mcpSt, gwSt] = await Promise.all([
+      const [perms, queueSt, mcpSt, gwSt] = await Promise.all([
         invoke<DesktopPermissionStatus>("check_desktop_control_permissions"),
+        invoke<DesktopQueueStatus>("get_desktop_queue_status"),
         invoke<LocalMcpStatus>("get_local_mcp_status"),
         hasProExtensions()
           ? invoke<LocalGatewayStatus>("plugin:pro|get_local_gateway_status")
@@ -13686,6 +14470,7 @@ async function openBrainModal(initialTab: "model" | "computer" | "mcp" | "gatewa
       ]);
       if (modal === targetModal) {
         targetModal.cuPerms = perms;
+        targetModal.cuQueueStatus = queueSt;
         targetModal.localMcpStatus = mcpSt;
         targetModal.localMcpEnabledDraft = mcpSt.enabled;
         targetModal.localMcpPortDraft = mcpSt.port;
@@ -13733,6 +14518,7 @@ function memberProviderTag(providerId: string): string {
   if (providerId === "cue") return "Cue";
   if (providerId === "xiaodou") return t("小豆");
   if (providerId === "dot") return "Dot";
+  if (providerId === "gemini") return "Gemini";
   if (providerId === "api") return "API";
   if (providerId === "cli") return "CLI";
   return providerId;
@@ -14354,6 +15140,28 @@ function renderGroupRoundStatusBarHtml(state: ManagerSnapshot, group: GroupChatR
     })
     .join("");
   const quickStop = renderGroupStopButtonHtml(group, true);
+  if (isMobilePlatform(state.platform)) {
+    const activeN = entries.filter((m) => m.status === "sending" || m.status === "streaming" || m.status === "queued").length;
+    const warnN = entries.filter((m) => m.status === "waiting_approval" || m.status === "needs_auth" || m.stageLabel === "已拦截空转").length;
+    const errN = entries.filter((m) => m.status === "error").length;
+    const doneN = entries.length - activeN - warnN - errN;
+    const parts = [
+      activeN > 0 ? `<span class="group-round-sum active">${escapeHtml(t("{0} 进行中", activeN))}</span>` : "",
+      warnN > 0 ? `<span class="group-round-sum warn">${escapeHtml(t("{0} 待确认", warnN))}</span>` : "",
+      errN > 0 ? `<span class="group-round-sum err">${escapeHtml(t("{0} 受阻", errN))}</span>` : "",
+    ].join("");
+    return `
+    <div class="group-round-status-bar compact${groupRoundExpanded ? " expanded" : ""}">
+      <button class="group-round-toggle" type="button" aria-expanded="${groupRoundExpanded ? "true" : "false"}">
+        <span class="group-round-label">${tHtml("本轮")} ${doneN}/${entries.length}</span>
+        ${parts}
+        <span class="group-round-caret">${groupRoundExpanded ? "▴" : "▾"}</span>
+      </button>
+      ${quickStop ? `<div class="group-round-ops">${quickStop}</div>` : ""}
+      ${groupRoundExpanded ? `<div class="group-round-chips">${chipsHtml}${overflow > 0 ? `<span class="group-round-more">+${overflow}</span>` : ""}</div>` : ""}
+    </div>
+  `;
+  }
   return `
     <div class="group-round-status-bar">
       <span class="group-round-label">${tHtml("本轮状态")}</span>
@@ -15199,6 +16007,7 @@ function render(): void {
     "modal-proxy-input",
     "modal-timezone-input",
     "modal-shortcut-input",
+    "modal-diag-summary-input",
     "modal-max-warm-input",
     "modal-idle-reclaim-input",
     "modal-sync-interval-input",
@@ -15237,6 +16046,7 @@ function render(): void {
     "cue-direct-input",
     "direct-search-input",
     "cue-token-input",
+    "gemini-cookie-input",
     "mobile-messages-search",
     "mobile-contact-search",
     "desktop-search-input",
@@ -15347,7 +16157,7 @@ function render(): void {
             <div class="lg-blob lg-blob-3"></div>
           </div>
           <div class="mobile-im-body">${mobileBodyHtml}</div>
-          <nav class="mobile-bottom-nav" aria-label="${tHtml("主导航")}">
+          <nav class="mobile-bottom-nav" data-lg-lens-axis="x" aria-label="${tHtml("主导航")}">
             <button class="mobile-nav-item ${mobileTab === "messages" ? "active" : ""}" data-mobile-tab="messages" type="button">
               <span class="mobile-nav-icon">${ICON_CHAT_BUBBLE}${unreadTotal > 0 ? renderUnreadBadgeHtml(unreadTotal, "wx-unread-badge mobile-nav-badge") : anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</span>
               <span class="mobile-nav-label">${tHtml("消息")}</span>
@@ -15522,6 +16332,7 @@ function render(): void {
       {
         axis: "x",
         goo: false,
+        magnify: false,
         itemSelector: ".wx-chat-filter-pill",
         activeSelector: ".wx-chat-filter-pill.active",
         onSelect: (el) => el.click(),
@@ -16135,6 +16946,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   const openSyncModal = async () => {
     if (modal.kind !== "none") return;
+    trackFeature("modal.sync");
     let savedRelay = "";
     try {
       savedRelay = localStorage.getItem("maam_sync_relay_url") || "";
@@ -16142,6 +16954,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
     const w = state.settings.webdav;
     const savedIncludeProxy = loadSavedIncludeProxy(Boolean(w?.autoIncludeProxy));
+    const savedIncludeFullConfig = loadSavedIncludeFullConfig(Boolean(w?.autoIncludeFullConfig));
+    const initialCloudMode: "official" | "self_hosted" | "webdav" = shouldShowOfficialSyncPanel(state)
+      ? "official"
+      : normalizeCloudProviderUi(w?.provider);
+    const initialCloudProvider: CloudSyncProvider =
+      initialCloudMode === "webdav" ? "webdav" : "self_hosted";
     const preferCloudTab = Boolean(
       (w?.provider === "self_hosted" && (w.url?.trim() || w.authToken?.trim())) ||
         w?.autoSyncEnabled
@@ -16149,7 +16967,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     await setModal({
       kind: "sync",
       tab: preferCloudTab ? "webdav" : "lan",
-      includeProxy: savedIncludeProxy,
+      includeProxy: savedIncludeFullConfig ? true : savedIncludeProxy,
+      includeFullConfig: savedIncludeFullConfig,
       selectedAccountKeys: state.accounts.map((a) => `${a.providerId}:${a.uuid}`),
       accountPickerExpanded: false,
       relayEnabled: false,
@@ -16158,16 +16977,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       lanShareInfo: null,
       lanPullAddrDraft: "",
       lanPullPassDraft: "",
-      cloudProvider:
-        shouldShowOfficialSyncPanel(state)
-          ? "self_hosted"
-          : normalizeCloudProviderUi(w?.provider),
+      cloudMode: initialCloudMode,
+      cloudProvider: initialCloudProvider,
       webdavUrlDraft:
-        shouldShowOfficialSyncPanel(state) && state.cloudAccount?.loggedIn
+        initialCloudMode === "official" && state.cloudAccount?.loggedIn
           ? state.cloudAccount.serverUrl
           : state.settings.webdav?.url || state.officialServerUrl || "",
       webdavUserDraft:
-        shouldShowOfficialSyncPanel(state) && state.cloudAccount?.loggedIn
+        initialCloudMode === "official" && state.cloudAccount?.loggedIn
           ? state.cloudAccount.username
           : state.settings.webdav?.username ?? "",
       webdavPassDraft: state.settings.webdav?.password ?? "",
@@ -16182,7 +16999,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       cloudAutoPushOnAuth: state.settings.webdav?.autoPushOnAuth ?? true,
       cloudAutoPullOnResume: state.settings.webdav?.autoPullOnResume ?? true,
       webdavAutoIntervalMins: state.settings.webdav?.autoPushIntervalMins ?? 15,
-      webdavAutoIncludeProxy: savedIncludeProxy,
+      webdavAutoIncludeProxy: savedIncludeFullConfig ? true : savedIncludeProxy,
+      webdavAutoIncludeFullConfig: savedIncludeFullConfig,
       selfHostedAuthMode: "login",
       selfHostedPassDraft: "",
       selfHostedInviteDraft: "",
@@ -16218,6 +17036,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   const openAccountSession = async (targetPid: ProviderId, uuid: string) => {
     if (modal.kind !== "none" || state.conflicts.length > 0) return;
     clearUnreadForTarget(unreadKeyForAccount(targetPid, uuid));
+    touchChatActivity(
+      targetPid === "api" || targetPid === "cli"
+        ? `ext:${uuid}`
+        : `acc:${targetPid}:${uuid}`
+    );
     directTopicsOpen = false;
     if (
       viewMode === "provider" &&
@@ -16379,6 +17202,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     btn.addEventListener("click", () => {
       const next = btn.dataset.desktopTab as DesktopTab | undefined;
       if (!next) return;
+      trackFeature(`tab.${next}`);
       changeDesktopTab(next);
       const splitTab = findSplitExtensionTab();
       if ((!splitTab || next !== splitTab.id) && desktopSplitViewMode === "right") {
@@ -16540,8 +17364,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           extTab.onSelect?.(buildDesktopExtensionContext(snapshot));
         }
       }
+      lastSyncedDesktopLayoutKey = "";
       syncDesktopOverlayActive();
       rerenderPreservingScroll();
+      syncDesktopLeftPaneWidthToBackend(true);
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-toggle-social-rail-dock]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.toggleSocialRailDock;
+      if (target === "split" || target === "rail") {
+        setDesktopSocialSwitchMode(target);
+      }
     });
   });
 
@@ -17049,6 +17884,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (!ext) return;
       const pid: ProviderId = ext.kind === "openai_api" ? "api" : "cli";
       clearUnreadForTarget(unreadKeyForAccount(pid, ext.id));
+      touchChatActivity(`ext:${ext.id}`);
       directTopicsOpen = false;
       cueStageError = "";
       viewMode = "provider";
@@ -17396,10 +18232,27 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   });
 
-  document.querySelector("#community-copy-wechat-btn")?.addEventListener("click", (ev) => {
-    const btn = ev.currentTarget as HTMLButtonElement;
-    const wechatId = btn.dataset.copyWechat ?? "";
-    void copyTextWithFlash(wechatId, btn, t("已复制群号"));
+  document.querySelector("#topbar-thanks-btn")?.addEventListener("click", () => {
+    if (modal.kind !== "none") return;
+    void openSpecialThanksModal(false);
+  });
+
+  document.querySelector("#thanks-refresh-btn")?.addEventListener("click", () => {
+    if (modal.kind === "thanks" && !modal.loading) {
+      void openSpecialThanksModal(true);
+    }
+  });
+
+  document.querySelector("#thanks-open-sponsor-btn")?.addEventListener("click", () => {
+    void setModal({ kind: "sponsor" });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-copy-wechat]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      const target = ev.currentTarget as HTMLButtonElement;
+      const wechatId = target.dataset.copyWechat ?? "";
+      void copyTextWithFlash(wechatId, target, t("已复制群号"));
+    });
   });
 
   document.querySelector("#community-copy-telegram-btn")?.addEventListener("click", (ev) => {
@@ -17560,6 +18413,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const gid = row.dataset.selectGroupId;
       if (!gid) return;
       clearUnreadForTarget(unreadKeyForGroup(gid));
+      touchChatActivity(`group:${gid}`);
       if (isMobilePlatform(state.platform)) {
         viewMode = "groups";
         mobileQuickMenuOpen = false;
@@ -19001,6 +19855,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       kind: "settings",
       tab: initialTab,
       minimizeToTray: state.settings.minimizeToTray,
+      preventSleep: Boolean(state.settings.preventSleep),
+      telemetryEnabled: state.settings.telemetryEnabled ?? true,
+      diagSummary: "",
+      diagPreview: null,
+      diagBusy: false,
+      diagResult: null,
+      diagError: null,
       globalShortcut: state.settings.globalShortcut,
       autoApprove: Boolean(state.settings.autoApprove),
       isolateSameProxyKeepAlive: Boolean(state.settings.isolateSameProxyKeepAlive),
@@ -19491,6 +20352,47 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  document.querySelector<HTMLInputElement>("#sync-full-config-toggle")?.addEventListener("change", (ev) => {
+    const cur = modal;
+    if (cur.kind !== "sync") return;
+    const checked = Boolean((ev.currentTarget as HTMLInputElement).checked);
+    cur.includeFullConfig = checked;
+    cur.webdavAutoIncludeFullConfig = checked;
+    try {
+      localStorage.setItem(SYNC_INCLUDE_FULL_CONFIG_KEY, checked ? "1" : "0");
+    } catch {
+    }
+    if (checked) {
+      cur.includeProxy = true;
+      cur.webdavAutoIncludeProxy = true;
+      try {
+        localStorage.setItem(SYNC_INCLUDE_PROXY_KEY, "1");
+      } catch {
+      }
+    }
+    cur.error = undefined;
+    cur.copyHint = undefined;
+    if (state.settings.webdav?.provider === "self_hosted" && state.settings.webdav?.authToken) {
+      void invoke<ManagerSnapshot>("update_cloud_sync_config", {
+        config: buildCloudRequestConfig(cur),
+        syncPassphrase: cur.webdavSyncPassDraft,
+        autoSyncEnabled: cur.selfHostedRealtimeEnabled,
+        autoPullOnStartup: true,
+        autoPushOnAuth: true,
+        autoPullOnResume: true,
+        autoPushIntervalMins: cur.webdavAutoIntervalMins,
+        autoIncludeProxy: cur.includeProxy,
+        autoIncludeFullConfig: checked,
+      })
+        .then((nextSnap) => {
+          snapshot = nextSnap;
+          syncViewModeFromSnapshot(snapshot);
+        })
+        .catch(() => {});
+    }
+    render();
+  });
+
   document.querySelector<HTMLInputElement>("#sync-include-proxy-toggle")?.addEventListener("change", (ev) => {
     const cur = modal;
     if (cur.kind !== "sync") return;
@@ -19515,6 +20417,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         autoPullOnResume: true,
         autoPushIntervalMins: cur.webdavAutoIntervalMins,
         autoIncludeProxy: checked,
+        autoIncludeFullConfig: cur.includeFullConfig,
       })
         .then((nextSnap) => {
           snapshot = nextSnap;
@@ -19577,7 +20480,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   const buildCloudRequestConfig = (cur: Extract<typeof modal, { kind: "sync" }>) => {
     const officialAcct =
-      shouldShowOfficialSyncPanel(state) && state.cloudAccount?.loggedIn
+      cur.cloudMode === "official" && state.cloudAccount?.loggedIn && state.cloudAccount.isOfficial
         ? state.cloudAccount
         : null;
     if (officialAcct) {
@@ -19614,9 +20517,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   ) => {
     const w = snap.settings.webdav;
     if (!w) return;
+    const savedUiProvider = normalizeCloudProviderUi(w.provider);
+    const nextMode: "official" | "self_hosted" | "webdav" =
+      savedUiProvider === "webdav"
+        ? "webdav"
+        : shouldShowOfficialSyncPanel(snap)
+          ? "official"
+          : "self_hosted";
     const officialAcct =
-      shouldShowOfficialSyncPanel(snap) && snap.cloudAccount?.loggedIn ? snap.cloudAccount : null;
-    cur.cloudProvider = officialAcct ? "self_hosted" : normalizeCloudProviderUi(w.provider);
+      nextMode === "official" && snap.cloudAccount?.loggedIn ? snap.cloudAccount : null;
+    cur.cloudMode = nextMode;
+    cur.cloudProvider = savedUiProvider;
     cur.cloudDraftsByProvider = {};
     cur.webdavUrlDraft = officialAcct ? officialAcct.serverUrl : (w.url ?? "");
     cur.webdavUserDraft = officialAcct ? officialAcct.username : (w.username ?? "");
@@ -19632,19 +20543,24 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     cur.cloudAutoPushOnAuth = w.autoPushOnAuth ?? true;
     cur.cloudAutoPullOnResume = w.autoPullOnResume ?? true;
     cur.webdavAutoIntervalMins = w.autoPushIntervalMins ?? 15;
+    const savedFull = loadSavedIncludeFullConfig(Boolean(w.autoIncludeFullConfig));
     const savedProxy = loadSavedIncludeProxy(Boolean(w.autoIncludeProxy));
-    cur.webdavAutoIncludeProxy = savedProxy;
-    cur.includeProxy = savedProxy;
+    cur.webdavAutoIncludeFullConfig = savedFull;
+    cur.includeFullConfig = savedFull;
+    cur.webdavAutoIncludeProxy = savedFull ? true : savedProxy;
+    cur.includeProxy = savedFull ? true : savedProxy;
     cur.selfHostedRealtimeEnabled = w.syncRealtimeEnabled ?? true;
   };
 
-  document.querySelectorAll<HTMLButtonElement>("[data-cloud-provider]").forEach((btn) => {
+  document.querySelectorAll<HTMLButtonElement>("[data-cloud-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (modal.kind !== "sync") return;
-      const next = (btn.dataset.cloudProvider || "webdav") as CloudSyncProvider;
-      if (next === modal.cloudProvider) return;
+      const raw = btn.dataset.cloudMode;
+      const nextMode: "official" | "self_hosted" | "webdav" =
+        raw === "official" || raw === "webdav" || raw === "self_hosted" ? raw : "webdav";
+      if (nextMode === modal.cloudMode) return;
       modal.cloudDraftsByProvider ??= {};
-      modal.cloudDraftsByProvider[modal.cloudProvider] = {
+      modal.cloudDraftsByProvider[modal.cloudMode] = {
         url: modal.webdavUrlDraft,
         username: modal.webdavUserDraft,
         password: modal.webdavPassDraft,
@@ -19655,30 +20571,51 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         slotId: modal.cloudSlotIdDraft,
       };
       const savedProvider = state.settings.webdav?.provider ?? "webdav";
+      const targetProvider: CloudSyncProvider =
+        nextMode === "webdav" ? "webdav" : "self_hosted";
       const restored =
-        modal.cloudDraftsByProvider[next] ??
-        (next === savedProvider && state.settings.webdav
+        modal.cloudDraftsByProvider[nextMode] ??
+        (nextMode === "official" && state.cloudAccount?.loggedIn
           ? {
-              url: state.settings.webdav.url ?? "",
-              username: state.settings.webdav.username ?? "",
-              password: state.settings.webdav.password ?? "",
-              filename: state.settings.webdav.filename || "maam-sync.maam",
-              authHeaderName: state.settings.webdav.authHeaderName ?? "",
-              authToken: state.settings.webdav.authToken ?? "",
-              gistId: state.settings.webdav.gistId ?? "",
-              slotId: state.settings.webdav.slotId || "default",
-            }
-          : {
-              url: "",
-              username: "",
+              url: state.cloudAccount.serverUrl,
+              username: state.cloudAccount.username,
               password: "",
-              filename: "maam-sync.maam",
+              filename: state.settings.webdav?.filename || "maam-sync.maam",
               authHeaderName: "",
-              authToken: "",
+              authToken: state.settings.webdav?.authToken ?? "",
               gistId: "",
-              slotId: "default",
-            });
-      modal.cloudProvider = next;
+              slotId: state.settings.webdav?.slotId || "default",
+            }
+          : targetProvider === savedProvider &&
+              state.settings.webdav &&
+              !(
+                nextMode === "self_hosted" &&
+                state.cloudAccount?.loggedIn &&
+                state.cloudAccount.isOfficial &&
+                sameSyncOrigin(state.settings.webdav.url, state.cloudAccount.serverUrl)
+              )
+            ? {
+                url: state.settings.webdav.url ?? "",
+                username: state.settings.webdav.username ?? "",
+                password: state.settings.webdav.password ?? "",
+                filename: state.settings.webdav.filename || "maam-sync.maam",
+                authHeaderName: state.settings.webdav.authHeaderName ?? "",
+                authToken: state.settings.webdav.authToken ?? "",
+                gistId: state.settings.webdav.gistId ?? "",
+                slotId: state.settings.webdav.slotId || "default",
+              }
+            : {
+                url: "",
+                username: "",
+                password: "",
+                filename: "maam-sync.maam",
+                authHeaderName: "",
+                authToken: "",
+                gistId: "",
+                slotId: "default",
+              });
+      modal.cloudMode = nextMode;
+      modal.cloudProvider = targetProvider;
       modal.webdavUrlDraft = restored.url;
       modal.webdavUserDraft = restored.username;
       modal.webdavPassDraft = restored.password;
@@ -19986,6 +20923,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         passphrase: cur.webdavSyncPassDraft,
         includeProxy: cur.includeProxy,
         accountKeys: cur.selectedAccountKeys,
+        includeFullConfig: cur.includeFullConfig,
       });
       if (modal === cur) {
         const kb = Math.max(1, Math.round(res.sizeBytes / 1024));
@@ -20023,6 +20961,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         config: buildCloudRequestConfig(cur),
         passphrase: cur.webdavSyncPassDraft,
         includeProxy: cur.includeProxy,
+        includeFullConfig: cur.includeFullConfig,
       });
       snapshot = res.snapshot;
       syncViewModeFromSnapshot(snapshot);
@@ -20067,6 +21006,25 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const topEl = document.querySelector<HTMLInputElement>("#sync-include-proxy-toggle");
     if (topEl) topEl.checked = checked;
   });
+  document.querySelector<HTMLInputElement>("#sync-webdav-auto-full")?.addEventListener("change", (ev) => {
+    if (modal.kind !== "sync") return;
+    const checked = (ev.currentTarget as HTMLInputElement).checked;
+    modal.webdavAutoIncludeFullConfig = checked;
+    modal.includeFullConfig = checked;
+    try {
+      localStorage.setItem(SYNC_INCLUDE_FULL_CONFIG_KEY, checked ? "1" : "0");
+    } catch {
+    }
+    if (checked) {
+      modal.includeProxy = true;
+      modal.webdavAutoIncludeProxy = true;
+      try {
+        localStorage.setItem(SYNC_INCLUDE_PROXY_KEY, "1");
+      } catch {
+      }
+    }
+    render();
+  });
   document.querySelector<HTMLSelectElement>("#sync-webdav-auto-interval")?.addEventListener("change", (ev) => {
     if (modal.kind !== "sync") return;
     modal.webdavAutoIntervalMins = Number((ev.currentTarget as HTMLSelectElement).value) || 15;
@@ -20079,7 +21037,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     cur.webdavHint = undefined;
     render();
     try {
-      const isSelfHosted = cur.cloudProvider === "self_hosted";
+      const isSelfHosted = cur.cloudMode !== "webdav";
       snapshot = await invoke<ManagerSnapshot>("update_cloud_sync_config", {
         config: buildCloudRequestConfig(cur),
         syncPassphrase: cur.webdavSyncPassDraft,
@@ -20089,6 +21047,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         autoPullOnResume: isSelfHosted ? true : cur.cloudAutoPullOnResume,
         autoPushIntervalMins: cur.webdavAutoIntervalMins,
         autoIncludeProxy: isSelfHosted ? cur.includeProxy : cur.webdavAutoIncludeProxy,
+        autoIncludeFullConfig: isSelfHosted ? cur.includeFullConfig : cur.webdavAutoIncludeFullConfig,
       });
       syncViewModeFromSnapshot(snapshot);
       if (modal === cur) {
@@ -20309,11 +21268,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             relayUrl: cur.relayUrlDraft.trim() || null,
             includeProxy: cur.includeProxy,
             accountKeys: cur.selectedAccountKeys,
+            includeFullConfig: cur.includeFullConfig,
           })
         : await invoke<LanSyncShareInfo>("start_lan_sync_share", {
             passphrase: cur.lanSharePassDraft.trim() || null,
             includeProxy: cur.includeProxy,
             accountKeys: cur.selectedAccountKeys,
+            includeFullConfig: cur.includeFullConfig,
           });
       if (modal === cur) {
         cur.lanShareInfo = info;
@@ -20399,6 +21360,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         address: parsedAddr,
         passphrase: parsedPass,
         includeProxy: cur.includeProxy,
+        includeFullConfig: cur.includeFullConfig,
       });
       snapshot = res.snapshot;
       syncViewModeFromSnapshot(snapshot);
@@ -20432,6 +21394,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         address: cur.lanPullAddrDraft.trim(),
         passphrase: cur.lanPullPassDraft.trim(),
         includeProxy: cur.includeProxy,
+        includeFullConfig: cur.includeFullConfig,
       });
       snapshot = res.snapshot;
       syncViewModeFromSnapshot(snapshot);
@@ -20465,6 +21428,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         passphrase: cur.fileExportPassDraft,
         includeProxy: cur.includeProxy,
         accountKeys: cur.selectedAccountKeys,
+        includeFullConfig: cur.includeFullConfig,
       });
       if (modal === cur) {
         cur.fileExportResult = res;
@@ -20524,6 +21488,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         bundleJson: cur.fileImportJsonDraft,
         passphrase: cur.fileImportPassDraft,
         includeProxy: cur.includeProxy,
+        includeFullConfig: cur.includeFullConfig,
       });
       snapshot = res.snapshot;
       syncViewModeFromSnapshot(snapshot);
@@ -20549,6 +21514,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   };
 
   const openProxyPoolModal = async (opts?: { createNew?: boolean; poolId?: string }) => {
+    trackFeature("modal.proxy_pool");
     const pools = state.proxyPools ?? [];
     const createOnly = Boolean(opts?.createNew);
     const targetPool: ProxyPool | undefined = createOnly
@@ -21762,6 +22728,70 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
     });
 
+    document.querySelector("#gemini-start-browser-login-btn")?.addEventListener("click", () => {
+      void runCueStageAction(async () => {
+        snapshot = await invoke<ManagerSnapshot>("start_gemini_browser_login", {
+          uuid: activeCueUuid,
+        });
+      });
+    });
+
+    document.querySelector("#gemini-cancel-browser-login-btn")?.addEventListener("click", () => {
+      void runCueStageAction(async () => {
+        snapshot = await invoke<ManagerSnapshot>("cancel_gemini_browser_login", {
+          uuid: activeCueUuid,
+        });
+      });
+    });
+
+    document.querySelector("#gemini-open-browser-btn")?.addEventListener("click", () => {
+      void invoke("open_external_url", { url: "https://gemini.google.com/app" }).catch((err) => {
+        cueStageError = String(err);
+        rerenderPreservingScroll();
+      });
+    });
+
+    document.querySelector("#gemini-toggle-paste-btn")?.addEventListener("click", () => {
+      geminiShowCookiePaste = !geminiShowCookiePaste;
+      cueStageError = "";
+      rerenderPreservingScroll();
+    });
+
+    const geminiCookieInput = document.querySelector<HTMLTextAreaElement>("#gemini-cookie-input");
+    geminiCookieInput?.addEventListener("input", () => {
+      geminiCookieDraft = geminiCookieInput.value;
+      cueStageError = "";
+    });
+
+    document.querySelector("#gemini-import-cookie-btn")?.addEventListener("click", () => {
+      const raw = geminiCookieDraft.trim();
+      if (!raw) {
+        cueStageError = t("请先粘贴包含 __Secure-1PSID 的 Gemini Cookie");
+        rerenderPreservingScroll();
+        return;
+      }
+      void runCueStageAction(async () => {
+        snapshot = await invoke<ManagerSnapshot>("import_account_cookies", {
+          providerId: "gemini",
+          uuid: activeCueUuid,
+          rawCookies: raw,
+        });
+        geminiCookieDraft = "";
+        geminiShowCookiePaste = false;
+      });
+    });
+
+    document.querySelector("#gemini-logout-btn")?.addEventListener("click", () => {
+      void runCueStageAction(async () => {
+        geminiCookieDraft = "";
+        geminiShowCookiePaste = false;
+        snapshot = await invoke<ManagerSnapshot>("clear_account_data", {
+          providerId: "gemini",
+          uuid: activeCueUuid,
+        });
+      });
+    });
+
     const cueDirectInput = document.querySelector<HTMLTextAreaElement>("#cue-direct-input");
     const submitCueDirect = async () => {
       if (cueDirectSending || document.querySelector("#cue-direct-stop-btn")) return;
@@ -22697,6 +23727,108 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   });
 
+  document.querySelector<HTMLInputElement>("#modal-prevent-sleep-checkbox")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      modal.preventSleep = (ev.currentTarget as HTMLInputElement).checked;
+    }
+  });
+
+  document.querySelector<HTMLInputElement>("#modal-telemetry-enabled-checkbox")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      modal.telemetryEnabled = (ev.currentTarget as HTMLInputElement).checked;
+    }
+  });
+
+  document.querySelector<HTMLInputElement>("#modal-diag-summary-input")?.addEventListener("input", (ev) => {
+    if (modal.kind === "settings") {
+      modal.diagSummary = (ev.currentTarget as HTMLInputElement).value;
+    }
+  });
+
+  document.querySelector("#modal-diag-preview-btn")?.addEventListener("click", async () => {
+    if (modal.kind !== "settings" || modal.saving || modal.diagBusy) return;
+    modal.diagBusy = true;
+    modal.diagError = null;
+    render();
+    try {
+      const preview = await invoke<DiagnosticPreview>("build_diagnostic_preview");
+      if (modal.kind === "settings") {
+        modal.diagPreview = preview;
+      }
+    } catch (err) {
+      if (modal.kind === "settings") {
+        modal.diagError = String(err);
+      }
+    } finally {
+      if (modal.kind === "settings") {
+        modal.diagBusy = false;
+        render();
+      }
+    }
+  });
+
+  document.querySelector("#modal-diag-submit-btn")?.addEventListener("click", async () => {
+    if (modal.kind !== "settings" || modal.saving || modal.diagBusy) return;
+    const summaryText = modal.diagSummary.trim();
+    modal.diagBusy = true;
+    modal.diagError = null;
+    render();
+    try {
+      const res = await invoke<DiagnosticSubmitResult>("submit_diagnostic_report", {
+        summary: summaryText ? summaryText : null,
+      });
+      if (modal.kind === "settings") {
+        modal.diagResult = res;
+      }
+    } catch (err) {
+      if (modal.kind === "settings") {
+        modal.diagError = String(err);
+      }
+    } finally {
+      if (modal.kind === "settings") {
+        modal.diagBusy = false;
+        render();
+      }
+    }
+  });
+
+  document.querySelector("#modal-diag-export-btn")?.addEventListener("click", async () => {
+    if (modal.kind !== "settings" || modal.saving || modal.diagBusy) return;
+    const summaryText = modal.diagSummary.trim();
+    modal.diagBusy = true;
+    modal.diagError = null;
+    render();
+    try {
+      const res = await invoke<DiagnosticSubmitResult>("export_diagnostic_bundle", {
+        summary: summaryText ? summaryText : null,
+      });
+      if (modal.kind === "settings") {
+        modal.diagResult = res;
+      }
+    } catch (err) {
+      if (modal.kind === "settings") {
+        modal.diagError = String(err);
+      }
+    } finally {
+      if (modal.kind === "settings") {
+        modal.diagBusy = false;
+        render();
+      }
+    }
+  });
+
+  document.querySelector("#modal-diag-copy-id-btn")?.addEventListener("click", async () => {
+    if (modal.kind !== "settings" || !modal.diagResult?.reportId) return;
+    try {
+      await navigator.clipboard.writeText(modal.diagResult.reportId);
+      if (snapshot) {
+        snapshot.notice = `${t("已复制工单号")}: ${modal.diagResult.reportId}`;
+        render();
+      }
+    } catch {
+    }
+  });
+
   document.querySelector<HTMLInputElement>("#modal-auto-approve-checkbox")?.addEventListener("change", (ev) => {
     if (modal.kind === "settings") {
       modal.autoApprove = (ev.currentTarget as HTMLInputElement).checked;
@@ -23110,6 +24242,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
   document.querySelector("#modal-export-proto-capture-btn")?.addEventListener("click", async () => {
     if (modal.kind !== "settings" || modal.saving) return;
+    trackFeature("diag.protocol_capture");
     modal.saving = true;
     modal.error = undefined;
     render();
@@ -23896,7 +25029,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const pid = btn.dataset.brainPresetId ?? "";
       const preset = BRAIN_MODEL_PRESETS.find((p) => p.presetId === pid);
       if (!preset) return;
-      if (!modal.nameDraft.trim()) modal.nameDraft = preset.name;
+      if (!modal.nameDraft.trim()) modal.nameDraft = t(preset.name);
       modal.baseUrlDraft = preset.baseUrl;
       modal.modelDraft = preset.model;
       modal.providerPresetDraft = preset.presetId;
@@ -24093,6 +25226,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             appBlocklist: blocklist,
             appAllowlist: snapshot?.settings.computerUse?.appAllowlist ?? [],
             allowRemoteControl: cur.cuAllowRemoteControlDraft,
+            serializeShellAndFile: cur.cuSerializeShellFileDraft,
             localBrainAgentId: hasModelInput ? targetBrainId : (cur.localBrainIdDraft || null),
             localBrainAgentKeys: cur.localBrainKeysDraft,
           },
@@ -24107,6 +25241,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             appBlocklist: prevCu?.appBlocklist ?? [],
             appAllowlist: prevCu?.appAllowlist ?? [],
             allowRemoteControl: prevCu?.allowRemoteControl ?? false,
+            serializeShellAndFile: prevCu?.serializeShellAndFile ?? false,
             localBrainAgentId: hasModelInput ? targetBrainId : (cur.localBrainIdDraft || null),
             localBrainAgentKeys: cur.localBrainKeysDraft,
           },
@@ -24197,6 +25332,23 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector<HTMLInputElement>("#cu-remote-control-checkbox")?.addEventListener("change", (ev) => {
     if (modal.kind !== "brain") return;
     modal.cuAllowRemoteControlDraft = (ev.currentTarget as HTMLInputElement).checked;
+  });
+
+  document.querySelector<HTMLInputElement>("#cu-serialize-shell-file-checkbox")?.addEventListener("change", (ev) => {
+    if (modal.kind !== "brain") return;
+    modal.cuSerializeShellFileDraft = (ev.currentTarget as HTMLInputElement).checked;
+  });
+
+  document.querySelector("#cu-refresh-queue-btn")?.addEventListener("click", async () => {
+    const cur = modal;
+    if (cur.kind !== "brain") return;
+    try {
+      const q = await invoke<DesktopQueueStatus>("get_desktop_queue_status");
+      if (modal === cur) {
+        cur.cuQueueStatus = q;
+        rerenderPreservingScroll();
+      }
+    } catch {}
   });
 
   document.querySelector<HTMLSelectElement>("#cu-approval-select")?.addEventListener("change", (ev) => {
@@ -24914,10 +26066,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
     });
 
-  document.querySelector("#modal-cancel-btn")?.addEventListener("click", async () => {
+  const handleCloseModalClick = async () => {
     if (isModalCloseBlocked(modal)) return;
     await closeCurrentModal();
-  });
+  };
+  document.querySelector("#modal-cancel-btn")?.addEventListener("click", handleCloseModalClick);
+  document.querySelector("#settings-close-x-btn")?.addEventListener("click", handleCloseModalClick);
+  document.querySelector("#sync-close-x-btn")?.addEventListener("click", handleCloseModalClick);
 
   document.querySelector("#modal-confirm-btn")?.addEventListener("click", async () => {
     const currentModal = modal;
@@ -25069,6 +26224,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
               currentModal.bridgeRequireApproval);
         saved = await callCommand("update_app_settings", {
           minimizeToTray: currentModal.minimizeToTray,
+          preventSleep: currentModal.preventSleep,
+          telemetryEnabled: currentModal.telemetryEnabled,
           globalShortcut: currentModal.globalShortcut.trim(),
           autoApprove: currentModal.autoApprove,
           isolateSameProxyKeepAlive: currentModal.isolateSameProxyKeepAlive,
@@ -25988,6 +27145,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (d) updateAppearanceConfig({ density: d });
     });
   });
+  document.querySelector<HTMLInputElement>("#appearance-social-enabled")?.addEventListener("change", (ev) => {
+    setDesktopSocialEnabled(Boolean((ev.currentTarget as HTMLInputElement).checked));
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-appearance-social-switch]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.appearanceSocialSwitch as DesktopSocialSwitchMode | undefined;
+      if (mode === "split" || mode === "rail") {
+        setDesktopSocialSwitchMode(mode);
+      }
+    });
+  });
   document.querySelector<HTMLInputElement>("#appearance-blur-slider")?.addEventListener("input", (ev) => {
     const val = Number((ev.currentTarget as HTMLInputElement).value);
     const valEl = document.querySelector("#appearance-blur-val");
@@ -26089,16 +27257,13 @@ function groupModalVisualSignature(s: ManagerSnapshot): string {
       e.model,
       e.command,
     ]),
-    groupChats: s.groupChats.map((g) => {
-      const lastMsg = g.messages[g.messages.length - 1];
-      return [
-        g.id,
-        g.name,
-        g.members.length,
-        g.messages.length,
-        lastMsg ? [lastMsg.id, lastMsg.status, lastMsg.content.length] : null,
-      ];
-    }),
+    groupChats: s.groupChats.map((g) => [
+      g.id,
+      g.name,
+      g.members.length,
+      g.messages.length,
+      g.messages.slice(-5).map((m) => [m.id, m.status, m.content.length, m.media?.length ?? 0]),
+    ]),
   });
 }
 
@@ -26252,7 +27417,55 @@ function shouldDeferStateChangedWhileModalOpen(
   return false;
 }
 
+function withBootTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function renderFatalBootstrapError(error: unknown): void {
+  (window as unknown as { __maamAppMounted?: boolean }).__maamAppMounted = true;
+  const root = document.getElementById("app");
+  const errText = String(error);
+  logClientDiagnostic("ERROR", "bootstrap", errText);
+  if (!root) return;
+  root.innerHTML = `
+    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;">
+      <div style="max-width:520px;width:100%;background:var(--wx-panel-bg,#fff);border:1px solid var(--wx-border,rgba(0,0,0,0.12));border-radius:14px;padding:22px 24px;box-shadow:0 12px 32px rgba(0,0,0,0.08);">
+        <div style="font-size:16px;font-weight:700;margin-bottom:8px;">${tHtml("本地账号数据加载失败")}</div>
+        <div style="font-size:12.5px;color:var(--wx-text-sub,#666);line-height:1.55;margin-bottom:12px;">
+          ${tHtml("为防止数据被覆盖，应用已停止写入并保留原有 accounts.db / accounts.json.bak 文件。请确认没有其他进程占用或检查磁盘权限后重试。")}
+        </div>
+        <pre style="margin:0 0 14px;padding:10px 12px;border-radius:8px;background:rgba(220,38,38,0.08);color:#b91c1c;font-size:12px;white-space:pre-wrap;word-break:break-word;">${escapeHtml(errText)}</pre>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button id="boot-copy-err-btn" class="btn" type="button">${tHtml("复制错误信息")}</button>
+          <button id="boot-retry-btn" class="btn primary" type="button">${tHtml("重试加载")}</button>
+        </div>
+      </div>
+    </div>
+  `;
+  document.getElementById("boot-retry-btn")?.addEventListener("click", () => {
+    window.location.reload();
+  });
+  document.getElementById("boot-copy-err-btn")?.addEventListener("click", () => {
+    void navigator.clipboard?.writeText(errText);
+  });
+}
+
 async function bootstrap(): Promise<void> {
+  try {
   document.addEventListener(
     "compositionstart",
     () => {
@@ -26272,7 +27485,9 @@ async function bootstrap(): Promise<void> {
   document.addEventListener("compositionend", finishComposition, true);
   document.addEventListener("focusout", finishComposition, true);
 
-  await listen<[string, string, string]>("manager-stream-text", ({ payload: [key, id, content] }) => {
+  await Promise.allSettled([
+    withBootTimeout(
+      listen<[string, string, string]>("manager-stream-text", ({ payload: [key, id, content] }) => {
     if (!snapshot) return;
     const group = snapshot.groupChats.find((entry) => `group:${entry.id}` === key);
     const chat = group ? undefined : snapshot.cueDirectChats?.find(
@@ -26280,7 +27495,10 @@ async function bootstrap(): Promise<void> {
     );
     const message = (group ?? chat)?.messages.find((entry) => entry.id === id)
       ?? chat?.archivedTopics?.flatMap((topic) => topic.messages).find((entry) => entry.id === id);
-    if (!message || message.status !== "streaming") return;
+    if (!message || !["streaming", "queued", "sending"].includes(message.status)) return;
+    if (message.status !== "streaming") {
+      message.status = "streaming";
+    }
     message.content = content;
     const container = document.querySelector<HTMLElement>(`.group-messages[data-chat-scroll-key="${CSS.escape(key)}"]`);
     if (!container) return;
@@ -26293,12 +27511,18 @@ async function bootstrap(): Promise<void> {
     const atBottom = chatScrollStates[key]?.atBottom ?? true;
     body.innerHTML = renderMessageTextWithMentions(content, group ? computeGroupMemberAliasesForRender(snapshot, group) : []);
     if (atBottom) setChatScrollTopProgrammatically(container, container.scrollHeight, true);
-  }, { target: "manager" });
-
-  await listen<ManagerSnapshot>("manager-state-changed", (event) => {
+      }, { target: "manager" }),
+      3000,
+      "listen:manager-stream-text"
+    ),
+    withBootTimeout(
+      listen<ManagerSnapshot>("manager-state-changed", (event) => {
     snapshotEventSeq += 1;
     const prevSnapshot = snapshot;
     const nextSnapshot = event.payload;
+    if (!isSnapshotNewerOrEqual(nextSnapshot)) {
+      return;
+    }
     if (imeComposing) {
       const ae = document.activeElement;
       if (!ae || (ae.tagName !== "INPUT" && ae.tagName !== "TEXTAREA")) {
@@ -26307,18 +27531,20 @@ async function bootstrap(): Promise<void> {
       }
     }
     if (shouldDeferStateChangedWhileModalOpen(prevSnapshot, nextSnapshot)) {
-      snapshot = nextSnapshot;
-      syncViewModeFromSnapshot(snapshot);
-      if (snapshot.activeAccount || !snapshot.switchingAccount) {
-        optimisticSwitching = null;
+      if (acceptSnapshot(nextSnapshot)) {
+        syncViewModeFromSnapshot(snapshot!);
+        if (snapshot!.activeAccount || !snapshot!.switchingAccount) {
+          optimisticSwitching = null;
+        }
       }
       return;
     }
     if (imeComposing) {
-      snapshot = nextSnapshot;
-      syncViewModeFromSnapshot(snapshot);
-      if (snapshot.activeAccount || !snapshot.switchingAccount) {
-        optimisticSwitching = null;
+      if (acceptSnapshot(nextSnapshot)) {
+        syncViewModeFromSnapshot(snapshot!);
+        if (snapshot!.activeAccount || !snapshot!.switchingAccount) {
+          optimisticSwitching = null;
+        }
       }
       pendingRenderAfterComposition = true;
       return;
@@ -26348,17 +27574,17 @@ async function bootstrap(): Promise<void> {
         : null;
       if (groupMetaSame && nextGroup && msgContainer) {
         saveScrollPosition();
-        snapshot = nextSnapshot;
-        syncViewModeFromSnapshot(snapshot);
-        if (snapshot.activeAccount || !snapshot.switchingAccount) {
+        acceptSnapshot(nextSnapshot);
+        syncViewModeFromSnapshot(snapshot!);
+        if (snapshot!.activeAccount || !snapshot!.switchingAccount) {
           optimisticSwitching = null;
         }
-        const memberAliases = computeGroupMemberAliasesForRender(snapshot, nextGroup);
-        msgContainer.innerHTML = renderGroupMessagesHtml(snapshot, nextGroup, memberAliases);
-        bindGroupMessageRegionEvents(snapshot, msgContainer);
+        const memberAliases = computeGroupMemberAliasesForRender(snapshot!, nextGroup);
+        msgContainer.innerHTML = renderGroupMessagesHtml(snapshot!, nextGroup, memberAliases);
+        bindGroupMessageRegionEvents(snapshot!, msgContainer);
         const liveSlot = document.querySelector<HTMLElement>("#group-live-status-slot");
         if (liveSlot) {
-          liveSlot.innerHTML = renderGroupLiveStatusSlotHtml(snapshot, nextGroup);
+          liveSlot.innerHTML = renderGroupLiveStatusSlotHtml(snapshot!, nextGroup);
         }
         const stopWrap = document.querySelector<HTMLElement>(".wx-toolbar-stop-wrap");
         if (stopWrap) {
@@ -26378,33 +27604,40 @@ async function bootstrap(): Promise<void> {
     ) {
       const nextCtx = buildDesktopExtensionContext(nextSnapshot);
       if (getDesktopExtensions().some((ext) => ext.patchOnSnapshot?.(prevSnapshot, nextCtx))) {
-        snapshot = nextSnapshot;
-        syncAndroidDocumentZoom(clampUiZoomPercent(snapshot.settings.uiZoomPercent));
-        syncViewModeFromSnapshot(snapshot);
-        if (snapshot.activeAccount || !snapshot.switchingAccount) {
+        acceptSnapshot(nextSnapshot);
+        syncAndroidDocumentZoom(clampUiZoomPercent(snapshot!.settings.uiZoomPercent));
+        syncViewModeFromSnapshot(snapshot!);
+        if (snapshot!.activeAccount || !snapshot!.switchingAccount) {
           optimisticSwitching = null;
         }
-        patchDesktopUnreadBadgesInDom(snapshot);
+        patchDesktopUnreadBadgesInDom(snapshot!);
         return;
       }
     }
     saveScrollPosition();
-    snapshot = nextSnapshot;
-    syncAndroidDocumentZoom(clampUiZoomPercent(snapshot.settings.uiZoomPercent));
-    syncViewModeFromSnapshot(snapshot);
-    if (snapshot.activeAccount || !snapshot.switchingAccount) {
+    acceptSnapshot(nextSnapshot);
+    syncAndroidDocumentZoom(clampUiZoomPercent(snapshot!.settings.uiZoomPercent));
+    syncViewModeFromSnapshot(snapshot!);
+    if (snapshot!.activeAccount || !snapshot!.switchingAccount) {
       optimisticSwitching = null;
     }
     render();
     restoreScrollPosition();
-  });
-
-  await listen<DownloadNoticeEvent>("download-event", (event) => {
+      }),
+      3000,
+      "listen:manager-state-changed"
+    ),
+    withBootTimeout(
+      listen<DownloadNoticeEvent>("download-event", (event) => {
     downloadToast = event.payload;
     clearDownloadToastTimer();
     rerenderPreservingScroll();
     scheduleDownloadToastDismiss();
-  });
+      }),
+      3000,
+      "listen:download-event"
+    ),
+  ]);
 
   const navigateNotificationTarget = async (target: NotificationClickTarget) => {
     if (!target) return;
@@ -26449,11 +27682,16 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  await listen<NotificationClickTarget>("notification-open-target", (event) => {
+  await Promise.allSettled([
+    withBootTimeout(
+      listen<NotificationClickTarget>("notification-open-target", (event) => {
     void navigateNotificationTarget(event.payload);
-  });
-
-  await listen<AiReplyNotificationPayload>("ai-reply-notify", (event) => {
+      }),
+      3000,
+      "listen:notification-open-target"
+    ),
+    withBootTimeout(
+      listen<AiReplyNotificationPayload>("ai-reply-notify", (event) => {
     const p = event.payload;
     const isFocused = Boolean(p.windowFocused) || document.hasFocus();
     const viewingSameGroup = Boolean(
@@ -26528,9 +27766,12 @@ async function bootstrap(): Promise<void> {
     if (p.playSound) {
       playReplyNotificationSound(p.kind === "test");
     }
-  });
-
-  await listen<DesktopControlProgressPayload>("desktop-control-progress", (event) => {
+      }),
+      3000,
+      "listen:ai-reply-notify"
+    ),
+    withBootTimeout(
+      listen<DesktopControlProgressPayload>("desktop-control-progress", (event) => {
     const evt = event.payload;
     desktopControlProgress = evt.active ? evt : null;
     const existing = document.querySelector<HTMLElement>("#desktop-control-bar");
@@ -26548,9 +27789,12 @@ async function bootstrap(): Promise<void> {
     } else if (existing) {
       existing.remove();
     }
-  });
-
-  await listen<UpdateProgressEvent>("update-progress", (event) => {
+      }),
+      3000,
+      "listen:desktop-control-progress"
+    ),
+    withBootTimeout(
+      listen<UpdateProgressEvent>("update-progress", (event) => {
     const evt = event.payload;
     updateState.progress = evt;
     if (evt.stage === "error") {
@@ -26576,10 +27820,21 @@ async function bootstrap(): Promise<void> {
     }
     lastRenderedUpdateStage = evt.stage;
     rerenderPreservingScroll();
-  });
+      }),
+      3000,
+      "listen:update-progress"
+    ),
+  ]);
 
   document.addEventListener("click", (ev) => {
     const target = ev.target as HTMLElement | null;
+    if (target?.closest(".group-round-toggle")) {
+      groupRoundExpanded = !groupRoundExpanded;
+      const liveSlot = document.querySelector<HTMLElement>("#group-live-status-slot");
+      const grp = snapshot?.groupChats.find((g) => g.id === snapshot?.activeGroupId);
+      if (liveSlot && snapshot && grp) liveSlot.innerHTML = renderGroupLiveStatusSlotHtml(snapshot, grp);
+      return;
+    }
     const historyButton = target?.closest<HTMLButtonElement>("button[data-history-owner]");
     if (historyButton) {
       void loadHistory(historyButton);
@@ -26756,40 +28011,20 @@ async function bootstrap(): Promise<void> {
   });
 
   try {
-    snapshot = await invoke<ManagerSnapshot>("get_manager_state");
+    snapshot = await withBootTimeout(
+      invoke<ManagerSnapshot>("get_manager_state"),
+      12000,
+      "get_manager_state"
+    );
   } catch (error) {
-    const root = document.getElementById("app");
-    const errText = String(error);
-    if (root) {
-      root.innerHTML = `
-        <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;">
-          <div style="max-width:520px;width:100%;background:var(--wx-panel-bg,#fff);border:1px solid var(--wx-border,rgba(0,0,0,0.12));border-radius:14px;padding:22px 24px;box-shadow:0 12px 32px rgba(0,0,0,0.08);">
-            <div style="font-size:16px;font-weight:700;margin-bottom:8px;">${tHtml("本地账号数据加载失败")}</div>
-            <div style="font-size:12.5px;color:var(--wx-text-sub,#666);line-height:1.55;margin-bottom:12px;">
-              ${tHtml("为防止数据被覆盖，应用已停止写入并保留原有 accounts.db / accounts.json.bak 文件。请确认没有其他进程占用或检查磁盘权限后重试。")}
-            </div>
-            <pre style="margin:0 0 14px;padding:10px 12px;border-radius:8px;background:rgba(220,38,38,0.08);color:#b91c1c;font-size:12px;white-space:pre-wrap;word-break:break-word;">${escapeHtml(errText)}</pre>
-            <div style="display:flex;gap:8px;justify-content:flex-end;">
-              <button id="boot-copy-err-btn" class="btn" type="button">${tHtml("复制错误信息")}</button>
-              <button id="boot-retry-btn" class="btn primary" type="button">${tHtml("重试加载")}</button>
-            </div>
-          </div>
-        </div>
-      `;
-      document.getElementById("boot-retry-btn")?.addEventListener("click", () => {
-        window.location.reload();
-      });
-      document.getElementById("boot-copy-err-btn")?.addEventListener("click", () => {
-        void navigator.clipboard?.writeText(errText);
-      });
-    }
+    renderFatalBootstrapError(error);
     return;
   }
   document.documentElement.dataset.platform = snapshot.platform;
   syncAndroidDocumentZoom(clampUiZoomPercent(snapshot.settings.uiZoomPercent));
   applyTheme();
   applyAppearance();
-  await syncNativeLanguage();
+  await withBootTimeout(syncNativeLanguage(), 2000, "syncNativeLanguage").catch(() => {});
   syncViewModeFromSnapshot(snapshot);
   if (isMobilePlatform(snapshot.platform)) {
     const syncIosViewport = () => {
@@ -26839,6 +28074,26 @@ async function bootstrap(): Promise<void> {
   }
   clearUnreadForActiveSelection(snapshot);
   if (!isMobilePlatform(snapshot.platform)) {
+    document.addEventListener("contextmenu", (ev) => {
+      if (ev.defaultPrevented) return;
+      const target = ev.target as HTMLElement | null;
+      const inputEl = target?.closest("textarea, input, [contenteditable='true']");
+      if (inputEl) {
+        if (inputEl instanceof HTMLTextAreaElement || inputEl.getAttribute("contenteditable") === "true") {
+          return;
+        }
+        if (
+          inputEl instanceof HTMLInputElement &&
+          ["text", "search", "url", "email", "password", "tel", "number"].includes(inputEl.type || "text")
+        ) {
+          return;
+        }
+      }
+      if ((window.getSelection()?.toString() || "").trim().length > 0) {
+        return;
+      }
+      ev.preventDefault();
+    });
     for (const ext of getDesktopExtensions()) {
       ext.init?.({
         rerender: rerenderPreservingScroll,
@@ -26847,6 +28102,7 @@ async function bootstrap(): Promise<void> {
     }
   }
   render();
+  (window as unknown as { __maamAppMounted?: boolean }).__maamAppMounted = true;
   syncDesktopLeftPaneWidthToBackend(true);
   scheduleDesktopLayoutSyncAfterZoom();
   void (async () => {
@@ -26916,6 +28172,33 @@ async function bootstrap(): Promise<void> {
     hideQuotaHoverPopover();
   });
   document.addEventListener(
+    "error",
+    (ev) => {
+      const target = ev.target;
+      if (!(target instanceof HTMLImageElement)) return;
+      if (
+        !target.classList.contains("wx-avatar-img") &&
+        !target.classList.contains("avatar-photo")
+      ) {
+        return;
+      }
+      const src = target.getAttribute("src") || "";
+      if (src.startsWith("/logos/")) return;
+      const fallbackText = (target.dataset.avatarFallback || "#").trim() || "#";
+      const parent = target.parentElement;
+      if (!parent) return;
+      if (parent.classList.contains("avatar")) {
+        parent.classList.remove("has-photo");
+        parent.textContent = fallbackText;
+      } else {
+        const span = document.createElement("span");
+        span.textContent = fallbackText;
+        target.replaceWith(span);
+      }
+    },
+    true
+  );
+  document.addEventListener(
     "scroll",
     (ev) => {
       if (!activeQuotaHoverKey || Date.now() < suppressQuotaScrollHideUntil) return;
@@ -26957,6 +28240,9 @@ async function bootstrap(): Promise<void> {
       void maybeAutoCheckForUpdates();
     }
   });
+  } catch (err) {
+    renderFatalBootstrapError(err);
+  }
 }
 
 let imQrPollSeq = 0;
