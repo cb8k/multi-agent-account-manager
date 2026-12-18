@@ -1,7 +1,9 @@
 use crate::platform::ImportedCookieSpec;
 use crate::storage::{
-  now_ms, AccountRecord, CloudSyncProvider, CueDirectChatRecord, CustomProviderRecord,
-  ExternalAgentRecord, GroupChatRecord, NoteRecord, PromptTemplate, ProxyPool, WebDavConfig,
+  now_ms, AccountRecord, BrowserBridgeConfig, CloudSyncProvider, ComputerUseSettings,
+  CueDirectChatRecord, CustomProviderRecord, ExternalAgentRecord, GroupChatRecord,
+  ImChannelConfig, LocalGatewayConfig, LocalMcpServerConfig, McpServerConfig, NoteRecord,
+  PromptTemplate, ProxyPool, RelayProxyConfig, WebDavConfig,
 };
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -36,6 +38,72 @@ pub const OFFICIAL_RELAY_URL: &str = match option_env!("MAAM_RELAY_URL") {
 };
 type _HmacCheck = Hmac<Sha256>;
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncAppPreferences {
+  #[serde(default)]
+  pub minimize_to_tray: Option<bool>,
+  #[serde(default)]
+  pub prevent_sleep: Option<bool>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub global_shortcut: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub ui_zoom_percent: Option<u16>,
+  #[serde(default)]
+  pub auto_approve: Option<bool>,
+  #[serde(default)]
+  pub isolate_same_proxy_keep_alive: Option<bool>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub max_warm_desktop_views: Option<u8>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub idle_reclaim_mins: Option<u16>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub silent_sync_interval_mins: Option<u16>,
+  #[serde(default)]
+  pub enable_protocol_transport: Option<bool>,
+  #[serde(default)]
+  pub reply_notification_enabled: Option<bool>,
+  #[serde(default)]
+  pub reply_sound_enabled: Option<bool>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub reply_sound_preset: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub reply_sound_volume: Option<u8>,
+  #[serde(default)]
+  pub notify_only_when_background: Option<bool>,
+  #[serde(default)]
+  pub ai_note_access_enabled: Option<bool>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub translation_engine: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub translation_target_lang: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub translation_secondary_lang: Option<String>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub translation_muse_uuids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncAppConfigBundle {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub computer_use: Option<ComputerUseSettings>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub mcp_servers: Vec<McpServerConfig>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub local_mcp: Option<LocalMcpServerConfig>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub local_gateway: Option<LocalGatewayConfig>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub im_channels: Vec<ImChannelConfig>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub browser_bridge: Option<BrowserBridgeConfig>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub relay_proxy: Option<RelayProxyConfig>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub preferences: Option<SyncAppPreferences>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncBundlePayload {
@@ -63,6 +131,8 @@ pub struct SyncBundlePayload {
   pub proxy_pools: Vec<ProxyPool>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub provider_order: Vec<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub app_config: Option<SyncAppConfigBundle>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +173,10 @@ pub struct SyncImportSummary {
   pub merged_external_agents: usize,
   #[serde(default)]
   pub merged_proxy_pools: usize,
+  #[serde(default)]
+  pub merged_mcp_servers: usize,
+  #[serde(default)]
+  pub restored_app_config: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -820,8 +894,20 @@ pub async fn fetch_lan_sync_bundle(
     tokio::net::TcpStream::connect((ip, port)),
   )
   .await
-  .map_err(|_| "连接发送端超时，请确认两台设备在同一局域网且未关闭共享弹窗".to_string())?
-  .map_err(|e| format!("无法连接到 {ip}:{port}：{e}"))?;
+  .map_err(|_| {
+    if cfg!(target_os = "android") {
+      "连接发送端超时，请确认两台设备在同一局域网且未关闭共享弹窗，并在系统设置中授予叠号“本地网络”权限".to_string()
+    } else {
+      "连接发送端超时，请确认两台设备在同一局域网且未关闭共享弹窗".to_string()
+    }
+  })?
+  .map_err(|e| {
+    if cfg!(target_os = "android") && e.kind() == std::io::ErrorKind::PermissionDenied {
+      format!("无法连接到 {ip}:{port}：{e}（请在系统设置中授予叠号“本地网络”权限）")
+    } else {
+      format!("无法连接到 {ip}:{port}：{e}")
+    }
+  })?;
 
   let req = format!(
     "GET /sync HTTP/1.1\r\nHost: {ip}:{port}\r\nX-Sync-Token: {token}\r\nConnection: close\r\n\r\n"
@@ -2414,6 +2500,36 @@ mod tests {
         updated_at_ms: 1700000000000,
       }],
       provider_order: Vec::new(),
+      app_config: Some(SyncAppConfigBundle {
+        computer_use: Some(ComputerUseSettings {
+          enabled: true,
+          local_brain_agent_keys: vec!["muse:11111111-1111-4111-8111-111111111111".to_string()],
+          ..ComputerUseSettings::default()
+        }),
+        mcp_servers: vec![McpServerConfig {
+          id: "mcp-1".to_string(),
+          name: "Test MCP".to_string(),
+          enabled: true,
+          transport: crate::storage::McpTransportKind::Stdio,
+          command: "npx".to_string(),
+          args: vec!["-y".to_string(), "test-mcp".to_string()],
+          url: String::new(),
+          bearer_token: String::new(),
+        }],
+        local_gateway: Some(LocalGatewayConfig {
+          enabled: true,
+          port: 19735,
+          allow_lan: false,
+          api_key: "gw-test".to_string(),
+          pools: Vec::new(),
+        }),
+        preferences: Some(SyncAppPreferences {
+          prevent_sleep: Some(true),
+          ui_zoom_percent: Some(110),
+          ..SyncAppPreferences::default()
+        }),
+        ..SyncAppConfigBundle::default()
+      }),
     };
 
     let encrypted = encrypt_sync_bundle(&payload, "pass1234").expect("encrypt ok");
@@ -2429,6 +2545,18 @@ mod tests {
       dec.account_cookies["muse:11111111-1111-4111-8111-111111111111"][0].value,
       "secret-val"
     );
+    let cfg = dec.app_config.as_ref().expect("app_config present");
+    assert!(cfg.computer_use.as_ref().is_some_and(|cu| cu.enabled && cu.local_brain_agent_keys.len() == 1));
+    assert_eq!(cfg.mcp_servers.len(), 1);
+    assert_eq!(cfg.mcp_servers[0].name, "Test MCP");
+    assert!(cfg.local_gateway.as_ref().is_some_and(|gw| gw.enabled && gw.port == 19735));
+    assert_eq!(cfg.preferences.as_ref().and_then(|p| p.ui_zoom_percent), Some(110));
+
+    let mut legacy_payload = dec;
+    legacy_payload.app_config = None;
+    let legacy_enc = encrypt_sync_bundle(&legacy_payload, "pass1234").expect("legacy encrypt");
+    let legacy_dec = decrypt_sync_bundle(&legacy_enc, "pass1234").expect("legacy decrypt");
+    assert!(legacy_dec.app_config.is_none());
   }
 
   #[test]

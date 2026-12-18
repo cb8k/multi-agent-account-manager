@@ -124,6 +124,35 @@ impl RuntimeState {
 static RUNTIME: Mutex<RuntimeState> = Mutex::new(RuntimeState::new());
 static MOBILE_POOL_SKIPPED_NODES: Mutex<Option<HashMap<(String, String), String>>> =
   Mutex::new(None);
+static LAST_SYNC_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn last_sync_error() -> Option<String> {
+  LAST_SYNC_ERROR.lock().ok().and_then(|g| g.clone())
+}
+
+fn set_last_sync_error(err: Option<String>) {
+  if let Ok(mut guard) = LAST_SYNC_ERROR.lock() {
+    *guard = err;
+  }
+}
+
+fn is_runtime_listening(runtime: &Runtime) -> bool {
+  let probe_url = runtime
+    .pools
+    .values()
+    .flat_map(|nodes| nodes.iter().map(|n| &n.url))
+    .chain(runtime.relay_url.as_ref())
+    .chain(runtime.chained.values())
+    .next();
+  let Some(url) = probe_url else {
+    return true;
+  };
+  let Some(port) = url.port() else {
+    return false;
+  };
+  let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+  std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(120)).is_ok()
+}
 
 fn allocate_ports(count: usize) -> Result<Vec<u16>, String> {
   let listeners = (0..count)
@@ -358,7 +387,10 @@ pub async fn sync_runtime(
     if entries.is_empty() && relay_spec.is_none() && state.current.is_none() {
       return Ok(());
     }
-    if state.current.as_ref().map(|runtime| runtime.signature) == Some(signature) {
+    if state.current.as_ref().map(|runtime| runtime.signature) == Some(signature)
+      && state.current.as_ref().is_some_and(is_runtime_listening)
+    {
+      set_last_sync_error(None);
       return Ok(());
     }
     state.generation = state.generation.wrapping_add(1);
@@ -499,13 +531,21 @@ pub async fn sync_runtime(
         let previous = state.current.replace(next);
         drop(state);
         drop(previous);
+        set_last_sync_error(None);
         Ok(())
       }
-      Err(error) => Err(error),
+      Err(error) => {
+        set_last_sync_error(Some(error.clone()));
+        Err(error)
+      }
     }
   })
   .await
-  .map_err(|error| format!("移动端 sing-box 任务失败: {error}"))?
+  .map_err(|error| {
+    let msg = format!("移动端 sing-box 任务失败: {error}");
+    set_last_sync_error(Some(msg.clone()));
+    msg
+  })?
 }
 
 pub async fn test_subscription_nodes_temp(
