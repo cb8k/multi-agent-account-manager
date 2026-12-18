@@ -2445,6 +2445,11 @@
       assert!(IDENTITY_PROBE_JS.contains("__maamEmailScanAt"));
     }
     assert!(WEBVIEW_AUTO_APPROVE_WATCHER_JS.contains("__maamSyncAutoApproveWatcher"));
+    assert!(WEBVIEW_AUTO_APPROVE_WATCHER_JS.contains("AUTH_PAGE_HOST_RE"));
+    assert!(WEBVIEW_AUTO_APPROVE_WATCHER_JS.contains("data-hatch-status-panel-card"));
+    assert!(WEBVIEW_AUTO_APPROVE_WATCHER_JS.contains("aria-pressed"));
+    assert!(WEBVIEW_AUTO_APPROVE_WATCHER_JS.contains("visibleDialogs"));
+    assert!(WEBVIEW_AUTO_APPROVE_WATCHER_JS.contains("EMPTY_PANEL_RE"));
     assert!(!WEBVIEW_AUTO_APPROVE_WATCHER_JS.contains("querySelectorAll('*')"));
     assert!(!WEBVIEW_AUTO_APPROVE_WATCHER_JS.contains("'style'"));
   }

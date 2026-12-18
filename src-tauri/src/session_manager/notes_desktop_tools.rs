@@ -14,7 +14,7 @@ enum TranslateCandidate {
 }
 
 fn supports_protocol_translation(pid: &ProviderId) -> bool {
-  pid.is_muse() || pid.is_hark() || pid.is_cue() || pid.is_xiaodou() || pid.is_dot()
+  pid.is_muse() || pid.is_hark() || pid.is_cue() || pid.is_xiaodou() || pid.is_dot() || pid.is_gemini()
 }
 
 fn provider_short_label(pid: &ProviderId) -> &'static str {
@@ -28,6 +28,8 @@ fn provider_short_label(pid: &ProviderId) -> &'static str {
     "小豆"
   } else if pid.is_dot() {
     "Dot"
+  } else if pid.is_gemini() {
+    "Gemini"
   } else {
     "Agent"
   }
@@ -138,6 +140,7 @@ impl SessionManager {
         locked.store.notes.truncate(500);
       }
       locked.persist_metadata()?;
+      crate::observability::record_feature("note.save");
       self.mark_store_dirty();
       let saved_note = locked
         .store
@@ -1133,7 +1136,7 @@ impl SessionManager {
   ) -> Option<(String, Vec<crate::protocol_client::DirectUploadAttachment>, bool)> {
     use base64::Engine as _;
     use crate::desktop_tools::{
-      classify_tool_risk, execute_desktop_tool, get_chat_desktop_session_allows,
+      classify_tool_risk, get_chat_desktop_session_allows,
       is_emergency_stopped, next_chat_desktop_step, parse_desktop_action_blocks,
       register_approval_waiter, set_chat_desktop_session_allow, summarize_tool_call,
       DesktopControlProgress, DesktopToolRisk,
@@ -1511,7 +1514,14 @@ impl SessionManager {
             }
           }
         }
-        None => match execute_desktop_tool(&act.tool, &act.args, &cu_settings).await {
+        None => match crate::desktop_tools::execute_desktop_tool_with_caller(
+          &act.tool,
+          &act.args,
+          &cu_settings,
+          Some("网页/单聊助手"),
+        )
+        .await
+        {
           Ok(out) => {
             let clipped: String = out.text.chars().take(6000).collect();
             result_blocks.push(format!("[工具 {} · {summary}]\n{clipped}", act.tool));
@@ -1817,7 +1827,7 @@ impl SessionManager {
     approved_by_user: bool,
   ) {
     use crate::desktop_tools::{
-      classify_tool_risk, execute_desktop_tool, is_emergency_stopped,
+      classify_tool_risk, is_emergency_stopped,
       parse_desktop_action_json, summarize_tool_call, DesktopControlProgress, DesktopToolRisk,
     };
     use crate::storage::ComputerUseApprovalMode;
@@ -1966,7 +1976,14 @@ impl SessionManager {
                   continue;
                 }
                 last_host = "本机".to_string();
-                match execute_desktop_tool(&act.tool, &act.args, &cu_settings).await {
+                match crate::desktop_tools::execute_desktop_tool_with_caller(
+                  &act.tool,
+                  &act.args,
+                  &cu_settings,
+                  Some("单聊/直连助手"),
+                )
+                .await
+                {
                   Ok(out) => {
                     let clipped: String = out.text.chars().take(6000).collect();
                     parts.push(format!("[工具 {} · {summary}]\n{clipped}", act.tool));
@@ -2884,6 +2901,9 @@ impl SessionManager {
     if provider_id.is_dot() {
       crate::protocol_dot::clear_oauth_credentials(&dot_profile_dir);
     }
+    if provider_id.is_gemini() {
+      crate::protocol_gemini::clear_persisted_state(&dot_profile_dir, &uuid);
+    }
 
     if closed_desktop_view {
       tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -2915,6 +2935,8 @@ impl SessionManager {
     self: &Arc<Self>,
     app: &AppHandle,
     minimize_to_tray: bool,
+    prevent_sleep: Option<bool>,
+    telemetry_enabled: Option<bool>,
     raw_shortcut: &str,
     auto_approve: Option<bool>,
     isolate_same_proxy_keep_alive: Option<bool>,
@@ -3008,6 +3030,8 @@ impl SessionManager {
     let (snap, warm_labels, suspended_labels, should_trigger_prewarm) = {
       let mut locked = self.inner.lock().await;
       let previous = locked.store.settings.clone();
+      let next_prevent_sleep = prevent_sleep.unwrap_or(previous.prevent_sleep);
+      let next_telemetry_enabled = telemetry_enabled.unwrap_or(previous.telemetry_enabled);
       let next_isolate = isolate_same_proxy_keep_alive.unwrap_or(previous.isolate_same_proxy_keep_alive);
       let next_max_warm = max_warm_desktop_views
         .map(normalize_max_warm_desktop_views)
@@ -3076,6 +3100,8 @@ impl SessionManager {
           .collect();
       }
       locked.store.settings.minimize_to_tray = minimize_to_tray;
+      locked.store.settings.prevent_sleep = next_prevent_sleep;
+      locked.store.settings.telemetry_enabled = next_telemetry_enabled;
       locked.store.settings.global_shortcut = shortcut;
       locked.store.settings.auto_approve = next_auto_approve;
       locked.store.settings.isolate_same_proxy_keep_alive = next_isolate;
@@ -3135,6 +3161,9 @@ impl SessionManager {
         Self::evict_warm_pool_if_needed(app, &mut locked, None, next_max_warm as usize);
       }
       self.minimize_to_tray.store(minimize_to_tray, Ordering::SeqCst);
+      #[cfg(desktop)]
+      crate::platform::set_prevent_sleep(next_prevent_sleep);
+      crate::observability::set_telemetry_enabled(next_telemetry_enabled);
       self.auto_approve.store(next_auto_approve, Ordering::SeqCst);
       self.ui_zoom_percent.store(next_ui_zoom, Ordering::SeqCst);
       locked.global_shortcut_active = global_shortcut_active;
@@ -3344,11 +3373,25 @@ impl SessionManager {
               )
               .await
             } else if key.provider_id.is_cue() {
+              let _cue_guard = self.acquire_cue_ws_turn(&key.uuid).await;
               crate::protocol_cue::send_and_stream_reply(
                 proxy.as_ref(),
                 &cookie_header,
                 timezone.as_deref(),
                 &prompt,
+                cached_thread.as_deref(),
+                None,
+              )
+              .await
+            } else if key.provider_id.is_gemini() {
+              let gemini_profile_dir = app_data_dir.join("profiles").join(&key.uuid);
+              crate::protocol_gemini::send_and_stream_reply(
+                &gemini_profile_dir,
+                &key.uuid,
+                proxy.as_ref(),
+                &cookie_header,
+                &prompt,
+                &[],
                 cached_thread.as_deref(),
                 None,
               )

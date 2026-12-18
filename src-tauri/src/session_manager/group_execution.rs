@@ -34,6 +34,7 @@ impl SessionManager {
             && !member_key.provider_id.is_cue()
             && !member_key.provider_id.is_xiaodou()
             && !member_key.provider_id.is_muse()
+            && !member_key.provider_id.is_gemini()
           {
             Err(if cfg!(not(desktop)) {
               SetupAbort::MobileError(
@@ -54,6 +55,10 @@ impl SessionManager {
               }),
               Ok(proxy) => {
                 let group_opt = locked.store.group_chats.iter().find(|g| g.id == group_id);
+                let group_name = group_opt
+                  .map(|g| g.name.trim().to_string())
+                  .filter(|s| !s.is_empty())
+                  .unwrap_or_else(|| group_id.chars().take(8).collect());
                 let bound = group_opt
                   .and_then(|g| g.thread_bindings.iter().find(|tb| &tb.member == member_key))
                   .map(|tb| tb.thread_url.clone())
@@ -72,14 +77,14 @@ impl SessionManager {
                       .find(|p| p.agent_uid == aid)
                       .map(|p| format!("https://cue.im/chat/{}", p.session_uid))
                   });
-                Ok((true, proxy, acc.timezone.clone(), spec.info.entry_url, bound))
+                Ok((true, proxy, acc.timezone.clone(), spec.info.entry_url, bound, group_name))
               }
             }
           }
         }
       }
     };
-    let (enabled, proxy_url, timezone, entry_url, bound_thread_url) = match setup {
+    let (enabled, proxy_url, timezone, entry_url, bound_thread_url, group_name) = match setup {
       Ok(val) => val,
       Err(SetupAbort::Fallback) => return None,
       Err(SetupAbort::MobileError(msg)) => {
@@ -229,6 +234,7 @@ impl SessionManager {
           || member_key.provider_id.is_cue()
           || member_key.provider_id.is_xiaodou()
           || member_key.provider_id.is_dot()
+          || member_key.provider_id.is_gemini()
           || member_key.provider_id.is_muse()
         {
           self
@@ -257,18 +263,23 @@ impl SessionManager {
       cookie_header.trim().is_empty()
         || (member_key.provider_id.is_xiaodou()
           && crate::protocol_xiaodou::extract_xiaodou_session(&cookie_header).is_none())
+        || (member_key.provider_id.is_gemini()
+          && !crate::protocol_gemini::has_gemini_auth_cookie(&cookie_header))
     };
     if missing_member_auth {
       if cfg!(not(desktop))
         || member_key.provider_id.is_cue()
         || member_key.provider_id.is_xiaodou()
         || member_key.provider_id.is_dot()
+        || member_key.provider_id.is_gemini()
         || member_key.provider_id.is_muse()
       {
         let msg = if member_key.provider_id.is_cue() {
           "未读取到 Cue 登录凭据，请重新授权"
         } else if member_key.provider_id.is_dot() {
           "请先在 Dot 账号页完成系统浏览器 OpenAI 授权"
+        } else if member_key.provider_id.is_gemini() {
+          "缺少 Gemini 登录 Cookie（需包含 __Secure-1PSID），请在账号页导入 Cookie"
         } else if member_key.provider_id.is_xiaodou() {
           "未读取到小豆登录 Cookie，请重新登录或导入 Cookie"
         } else if member_key.provider_id.is_muse() {
@@ -349,16 +360,7 @@ impl SessionManager {
       )
       .await
     } else if member_key.provider_id.is_cue() {
-      self.cancel_group_cue_watcher_for_account(&base_key.uuid);
-      let cue_lock = {
-        let mut locks = self.cue_account_turn_locks.lock().unwrap();
-        Arc::clone(
-          locks
-            .entry(base_key.uuid.clone())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-        )
-      };
-      let _cue_guard = cue_lock.lock().await;
+      let _cue_guard = self.acquire_cue_ws_turn(&base_key.uuid).await;
       match crate::protocol_cue::send_and_stream_reply_with_meta(
         proxy_url.as_ref(),
         &cookie_header,
@@ -392,13 +394,27 @@ impl SessionManager {
         },
       }
     } else if member_key.provider_id.is_xiaodou() {
-      crate::protocol_xiaodou::send_and_stream_reply(
+      crate::protocol_xiaodou::send_and_stream_reply_in_channel(
         proxy_url.as_ref(),
         &cookie_header,
         &prompt,
         false,
+        bound_thread_url.as_deref(),
+        true,
         Some(prog_tx.clone()),
         Some(&checkpoint),
+      )
+      .await
+    } else if member_key.provider_id.is_gemini() {
+      crate::protocol_gemini::send_and_stream_reply(
+        &dot_profile_dir,
+        &base_key.uuid,
+        proxy_url.as_ref(),
+        &cookie_header,
+        &prompt,
+        &user_uploads,
+        bound_thread_url.as_deref(),
+        Some(prog_tx.clone()),
       )
       .await
     } else if member_key.provider_id.is_dot() {
@@ -444,9 +460,12 @@ impl SessionManager {
         },
       }
     } else {
+      let muse_group_title = format!("叠号群聊 · {group_name}");
       self
-        .send_muse_protocol_with_tracking(
+        .send_muse_group_protocol_with_tracking(
           &base_key,
+          &muse_group_title,
+          bound_thread_url.as_deref(),
           proxy_url.as_ref(),
           &cookie_header,
           &prompt,
@@ -609,6 +628,11 @@ impl SessionManager {
           "[protocol] {:?} {} -> NeedsAuth: {}",
           member_key.provider_id, member_key.uuid, reason
         );
+        crate::observability::log_event(
+          "WARN",
+          "group",
+          &format!("member {} NeedsAuth: {reason}", member_key.provider_id.as_str()),
+        );
         self
           .update_group_message_state(
             app,
@@ -656,6 +680,11 @@ impl SessionManager {
           "[protocol] {:?} {} -> FallbackWebView: {}",
           member_key.provider_id, member_key.uuid, reason
         );
+        crate::observability::log_event(
+          "WARN",
+          "group",
+          &format!("member {} FallbackWebView: {reason}", member_key.provider_id.as_str()),
+        );
         let (mut submission_unconfirmed, dot_receipt_has_id) = {
           let locked = self.inner.lock().await;
           locked.store.group_chats.iter().find(|group| group.id == group_id)
@@ -683,6 +712,7 @@ impl SessionManager {
           || member_key.provider_id.is_cue()
           || member_key.provider_id.is_xiaodou()
           || member_key.provider_id.is_dot()
+          || member_key.provider_id.is_gemini()
           || (member_key.provider_id.is_muse() && !reason.contains("CVM"))
         {
           self
@@ -1002,6 +1032,7 @@ impl SessionManager {
           || member_key.provider_id.is_cue()
           || member_key.provider_id.is_xiaodou()
           || member_key.provider_id.is_dot()
+          || member_key.provider_id.is_gemini()
         {
           proto_done = self
             .try_protocol_member_turn(
@@ -1017,9 +1048,15 @@ impl SessionManager {
               hop_depth,
             )
             .await;
-          if proto_done.is_none() && (member_key.provider_id.is_cue() || member_key.provider_id.is_xiaodou()) {
+          if proto_done.is_none()
+            && (member_key.provider_id.is_cue()
+              || member_key.provider_id.is_xiaodou()
+              || member_key.provider_id.is_gemini())
+          {
             let msg = if member_key.provider_id.is_cue() {
               "Cue 原生协议调用未能启动，请检查账号凭据后重试"
+            } else if member_key.provider_id.is_gemini() {
+              "Gemini 原生协议调用未能启动，请检查 Cookie 后重试"
             } else {
               "小豆原生协议调用未能启动，请检查账号 Cookie 后重试"
             };
@@ -3631,13 +3668,16 @@ impl SessionManager {
 
       if let Some((snapshot, jobs)) = worker_jobs {
         self.emit_snapshot(&app, &snapshot);
-        let worker_futs = jobs.into_iter().map(|(member, msg_id, instruction)| {
+        let worker_futs = jobs.into_iter().enumerate().map(|(idx, (member, msg_id, instruction))| {
           let manager = &self;
           let app = &app;
           let group_id = &group_id;
           let user_msg_id = &user_msg_id;
           let prompt = &raw_user_content;
         async move {
+          if idx > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis((idx as u64) * 150)).await;
+          }
           manager
             .run_group_member_turn_with_failover(
               app, group_id, &member, &msg_id, user_msg_id, prompt,

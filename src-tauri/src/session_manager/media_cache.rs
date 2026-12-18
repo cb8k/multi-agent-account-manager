@@ -1607,22 +1607,31 @@ impl SessionManager {
         let processed = {
           let mut out = Vec::with_capacity(snap.messages.len());
           for m in snap.messages {
-            if seen_texts.get(&m.id).is_some_and(|prev| prev == &m.text) {
+            let media_urls = m
+              .media
+              .iter()
+              .map(|x| x.url.as_str())
+              .collect::<Vec<_>>()
+              .join(",");
+            let sig = format!("{}|m:{}", m.text, media_urls);
+            if seen_texts.get(&m.id).is_some_and(|prev| prev == &sig) {
               continue;
             }
-            let raw_text = m.text.clone();
-            let (clean_text, _) = mgr
+            let raw_media_empty = m.media.is_empty();
+            let (clean_text, cached_media) = mgr
               .process_reply_text_and_media(
                 m.text,
-                Vec::new(),
+                m.media,
                 &member_key.provider_id,
                 proxy_url.as_ref(),
                 &cookie_header,
               )
               .await;
-            seen_texts.insert(m.id.clone(), raw_text);
-            if !clean_text.trim().is_empty() {
-              out.push((m.id, clean_text, m.created_at_ms));
+            if raw_media_empty || !cached_media.is_empty() {
+              seen_texts.insert(m.id.clone(), sig);
+            }
+            if !clean_text.trim().is_empty() || !cached_media.is_empty() {
+              out.push((m.id, clean_text, cached_media, m.created_at_ms));
             }
           }
           out
@@ -1639,22 +1648,53 @@ impl SessionManager {
               should_stop = true;
             } else {
               let mut mutated = false;
-              for (rid, clean_text, created_ms) in processed {
+              for (rid, clean_text, cached_media, created_ms) in processed {
                 let is_init = initial_id_set.contains(&rid);
-                if is_init && !single_initial {
-                  continue;
-                }
-                if let Some(existing) = g
+                let target_idx = g
                   .messages
-                  .iter_mut()
-                  .find(|gm| gm.remote_id.as_deref() == Some(rid.as_str()) &&
-                    (gm.id == initial_msg_id || gm.reply_to_id.as_deref() == Some(initial_msg_id.as_str())))
-                {
-                  if clean_text.trim().chars().count() > existing.content.trim().chars().count() {
-                    existing.content = clean_text.clone();
+                  .iter()
+                  .position(|gm| {
+                    gm.remote_id.as_deref() == Some(rid.as_str())
+                      && (gm.id == initial_msg_id
+                        || gm.reply_to_id.as_deref() == Some(initial_msg_id.as_str()))
+                  })
+                  .or_else(|| {
+                    if is_init && !single_initial {
+                      g.messages.iter().position(|gm| gm.id == initial_msg_id)
+                    } else {
+                      None
+                    }
+                  });
+                if let Some(idx) = target_idx {
+                  let existing = &mut g.messages[idx];
+                  let trimmed_clean = clean_text.trim();
+                  let text_grew = !trimmed_clean.is_empty()
+                    && !existing.content.contains(trimmed_clean)
+                    && trimmed_clean.chars().count() > existing.content.trim().chars().count();
+                  let mut new_media_added = false;
+                  for item in cached_media {
+                    let dup = existing.media.iter().any(|em| {
+                      (!item.url.is_empty() && em.url == item.url)
+                        || em
+                          .local_path
+                          .as_ref()
+                          .zip(item.local_path.as_ref())
+                          .is_some_and(|(a, b)| a == b)
+                    });
+                    if !dup {
+                      existing.media.push(item);
+                      new_media_added = true;
+                    }
+                  }
+                  if text_grew || new_media_added {
+                    if text_grew {
+                      existing.content = clean_text.clone();
+                    }
                     mutated = true;
                     any_new_or_grown = true;
-                    updated_action_msgs.push((existing.id.clone(), clean_text));
+                    if !existing.content.trim().is_empty() {
+                      updated_action_msgs.push((existing.id.clone(), existing.content.clone()));
+                    }
                     push_events.push((
                       existing.id.clone(),
                       crate::self_hosted_sync::SyncEventPayload::GroupMessageUpsert {
@@ -1686,14 +1726,16 @@ impl SessionManager {
                   stage_label: None,
                   hop_depth,
                   auto_routed_channel: None,
-                  media: Vec::new(),
+                  media: cached_media,
                   pending_approval: None,
                   remote_id: Some(rid),
                   note_actions: Vec::new(),
                   reply_to_id: Some(initial_msg_id.clone()),
                   task: None,
                 };
-                updated_action_msgs.push((msg_id.clone(), clean_text));
+                if !clean_text.trim().is_empty() {
+                  updated_action_msgs.push((msg_id.clone(), clean_text));
+                }
                 push_events.push((
                   msg_id,
                   crate::self_hosted_sync::SyncEventPayload::GroupMessageUpsert {
@@ -1834,22 +1876,34 @@ impl SessionManager {
     });
   }
 
-  pub(super) fn cancel_group_cue_watcher_for_account(&self, cue_uuid: &str) {
+  pub(super) fn cancel_group_cue_watcher_for_account(&self, cue_uuid: &str) -> bool {
     if let Ok(mut map) = self.group_cue_watchers.lock() {
-      if let Some((_, tx)) = map.remove(cue_uuid) {
-        let _ = tx.send(true);
+      let keys_to_remove: Vec<(String, String)> = map
+        .keys()
+        .filter(|(u, _)| u == cue_uuid)
+        .cloned()
+        .collect();
+      let mut removed = false;
+      for k in keys_to_remove {
+        if let Some(tx) = map.remove(&k) {
+          let _ = tx.send(true);
+          removed = true;
+        }
       }
+      return removed;
     }
+    false
   }
 
   pub(super) fn cancel_group_cue_watchers_for_group(&self, group_id: &str) {
     if let Ok(mut map) = self.group_cue_watchers.lock() {
-      let keys_to_remove: Vec<String> = map
-        .iter()
-        .filter_map(|(uuid, (gid, _))| if gid == group_id { Some(uuid.clone()) } else { None })
+      let keys_to_remove: Vec<(String, String)> = map
+        .keys()
+        .filter(|(_, gid)| gid == group_id)
+        .cloned()
         .collect();
-      for uuid in keys_to_remove {
-        if let Some((_, tx)) = map.remove(&uuid) {
+      for k in keys_to_remove {
+        if let Some(tx) = map.remove(&k) {
           let _ = tx.send(true);
         }
       }
@@ -1873,9 +1927,11 @@ impl SessionManager {
     timezone: Option<String>,
     hop_depth: u8,
   ) {
+    let stopped_listener = self.stop_cue_realtime_listener(&cue_uuid);
     let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+    let watcher_key = (cue_uuid.clone(), group_id.clone());
     if let Ok(mut map) = self.group_cue_watchers.lock() {
-      if let Some((_, old_tx)) = map.insert(cue_uuid.clone(), (group_id.clone(), cancel_tx.clone())) {
+      if let Some(old_tx) = map.insert(watcher_key.clone(), cancel_tx.clone()) {
         let _ = old_tx.send(true);
       }
     }
@@ -1883,6 +1939,9 @@ impl SessionManager {
     let mgr = Arc::clone(self);
     let app_h = app.clone();
     tauri::async_runtime::spawn(async move {
+      if stopped_listener {
+        tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+      }
       let hard_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
       let mut idle_deadline =
         (tokio::time::Instant::now() + std::time::Duration::from_secs(180)).min(hard_deadline);
@@ -2099,9 +2158,9 @@ impl SessionManager {
       }
 
       if let Ok(mut map) = mgr.group_cue_watchers.lock() {
-        if let Some((_, cur_tx)) = map.get(&cue_uuid) {
+        if let Some(cur_tx) = map.get(&watcher_key) {
           if cur_tx.same_channel(&cancel_tx) {
-            map.remove(&cue_uuid);
+            map.remove(&watcher_key);
           }
         }
       }
