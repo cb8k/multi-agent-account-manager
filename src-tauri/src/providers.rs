@@ -27,6 +27,10 @@ impl ProviderId {
     Self("dot".to_string())
   }
 
+  pub fn gemini() -> Self {
+    Self("gemini".to_string())
+  }
+
   pub fn api() -> Self {
     Self("api".to_string())
   }
@@ -59,6 +63,10 @@ impl ProviderId {
     self.0 == "dot"
   }
 
+  pub fn is_gemini(&self) -> bool {
+    self.0 == "gemini"
+  }
+
   pub fn is_api(&self) -> bool {
     self.0 == "api"
   }
@@ -73,7 +81,10 @@ impl ProviderId {
   }
 
   pub fn is_builtin(&self) -> bool {
-    matches!(self.as_str(), "muse" | "hark" | "cue" | "xiaodou" | "dot" | "instinct" | "grok")
+    matches!(
+      self.as_str(),
+      "muse" | "hark" | "cue" | "xiaodou" | "dot" | "gemini" | "instinct" | "grok"
+    )
   }
 
   pub fn is_custom(&self) -> bool {
@@ -187,6 +198,10 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "instagram.com".to_string(),
         "cdninstagram.com".to_string(),
         "fb.com".to_string(),
+        "oculus.com".to_string(),
+        "messenger.com".to_string(),
+        "whatsapp.com".to_string(),
+        "threads.net".to_string(),
         "appleid.apple.com".to_string(),
         "idmsa.apple.com".to_string(),
       ],
@@ -224,6 +239,14 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
       allowed_hosts: vec![
         "app.hark.com".to_string(),
         "hark.com".to_string(),
+        "hark.ai".to_string(),
+        "assets.hark.com".to_string(),
+        "e2b.dev".to_string(),
+        "e2b.app".to_string(),
+        "daytona.io".to_string(),
+        "browserbase.com".to_string(),
+        "livekit.cloud".to_string(),
+        "novnc.com".to_string(),
         "appleid.apple.com".to_string(),
         "idmsa.apple.com".to_string(),
       ],
@@ -328,6 +351,28 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "cdn.oaistatic.com".to_string(),
         "appleid.apple.com".to_string(),
         "idmsa.apple.com".to_string(),
+      ],
+    },
+    ProviderSpec {
+      info: ProviderInfo {
+        id: ProviderId::gemini(),
+        name: "Gemini · Google".to_string(),
+        short_name: "Gemini".to_string(),
+        enabled: true,
+        status_text: "暂未支持".to_string(),
+        entry_url: "https://gemini.google.com/app".to_string(),
+        homepage_url: "https://gemini.google.com/app".to_string(),
+        callback_origins: vec!["https://gemini.google.com".to_string()],
+        verified_methods: vec!["cookie".to_string()],
+        is_custom: false,
+      },
+      allowed_hosts: vec![
+        "gemini.google.com".to_string(),
+        "google.com".to_string(),
+        "accounts.google.com".to_string(),
+        "googleusercontent.com".to_string(),
+        "lh3.googleusercontent.com".to_string(),
+        "content-push.googleapis.com".to_string(),
       ],
     },
   ]
