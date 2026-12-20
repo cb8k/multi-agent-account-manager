@@ -1090,31 +1090,10 @@ impl SessionManager {
     filename: &str,
     mime_type: &str,
   ) -> Result<String, String> {
-    #[cfg(target_os = "android")]
-    {
-      platform::mobile::save_download(app, &source, filename, mime_type).await
-    }
-    #[cfg(target_os = "ios")]
-    {
-      let _ = mime_type;
-      let directory = app
-        .path()
-        .document_dir()
-        .map_err(|err| err.to_string())?
-        .join("Downloads");
-      let filename = filename.to_string();
-      let destination = tauri::async_runtime::spawn_blocking(move || {
-        Self::copy_download_file(&source, &directory, &filename)
-      })
-      .await
-      .map_err(|err| err.to_string())?
-      .map_err(|err| format!("保存文件失败: {err}"))?;
-      let name = destination.file_name().unwrap_or_default().to_string_lossy();
-      Ok(format!("叠号/Downloads/{name}"))
-    }
+    platform::mobile::save_download(app, &source, filename, mime_type).await
   }
 
-  #[cfg(any(desktop, target_os = "ios"))]
+  #[cfg(desktop)]
   pub(super) fn copy_download_file(source: &Path, directory: &Path, filename: &str) -> std::io::Result<PathBuf> {
     let mut input = std::fs::File::open(source)?;
     Self::write_download_file(directory, filename, |output| {
@@ -1122,7 +1101,7 @@ impl SessionManager {
     })
   }
 
-  #[cfg(any(desktop, target_os = "ios"))]
+  #[cfg(desktop)]
   pub(super) fn write_download_file(
     directory: &Path,
     filename: &str,
@@ -1908,6 +1887,177 @@ impl SessionManager {
         }
       }
     }
+  }
+
+  pub(super) fn cancel_group_muse_watcher(&self, muse_uuid: &str, group_id: &str) {
+    if let Ok(mut map) = self.group_muse_watchers.lock() {
+      if let Some(tx) = map.remove(&(muse_uuid.to_string(), group_id.to_string())) {
+        let _ = tx.send(true);
+      }
+    }
+  }
+
+  pub(super) fn cancel_group_muse_watchers_for_group(&self, group_id: &str) {
+    if let Ok(mut map) = self.group_muse_watchers.lock() {
+      let keys_to_remove: Vec<(String, String)> = map
+        .keys()
+        .filter(|(_, gid)| gid == group_id)
+        .cloned()
+        .collect();
+      for k in keys_to_remove {
+        if let Some(tx) = map.remove(&k) {
+          let _ = tx.send(true);
+        }
+      }
+    }
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  pub(super) fn spawn_group_muse_followup_watcher(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: String,
+    muse_uuid: String,
+    initial_msg_id: String,
+    session_id: String,
+    initial_reply_text: String,
+    initial_media_count: usize,
+    ignored_approval_id: Option<String>,
+    max_watch_secs: u64,
+    proxy_url: Option<Url>,
+    cookie_header: String,
+  ) {
+    let clean_sid = session_id.trim().to_string();
+    if clean_sid.is_empty() || cookie_header.trim().is_empty() {
+      return;
+    }
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let watcher_key = (muse_uuid.clone(), group_id.clone());
+    if let Ok(mut map) = self.group_muse_watchers.lock() {
+      if let Some(old_tx) = map.insert(watcher_key.clone(), cancel_tx.clone()) {
+        let _ = old_tx.send(true);
+      }
+    }
+
+    let mgr = Arc::clone(self);
+    let app_h = app.clone();
+    let mut ignored_approvals = std::collections::HashSet::new();
+    if let Some(aid) = ignored_approval_id
+      .as_deref()
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+    {
+      ignored_approvals.insert(aid.to_string());
+    }
+    tauri::async_runtime::spawn(async move {
+      let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+      let p_px = proxy_url.clone();
+      let p_ck = cookie_header.clone();
+      let p_sid = clean_sid.clone();
+      let p_text = initial_reply_text.clone();
+      let poller_handle = tauri::async_runtime::spawn(async move {
+        crate::protocol_muse::run_muse_session_followup_watcher(
+          p_px,
+          p_ck,
+          p_sid,
+          p_text,
+          initial_media_count,
+          ignored_approvals,
+          max_watch_secs,
+          cancel_rx,
+          ev_tx,
+        )
+        .await;
+      });
+
+      while let Some(ev) = ev_rx.recv().await {
+        match ev {
+          crate::protocol_muse::MuseFollowupEvent::Completed { text, media } => {
+            let (clean_text, cached_media) = mgr
+              .process_reply_text_and_media(
+                text,
+                media,
+                &ProviderId::muse(),
+                proxy_url.as_ref(),
+                &cookie_header,
+              )
+              .await;
+            if clean_text.trim().is_empty() && cached_media.is_empty() {
+              continue;
+            }
+            let mut emitted_snap: Option<ManagerSnapshot> = None;
+            let mut msg_missing = false;
+            {
+              let mut locked = mgr.inner.lock().await;
+              if let Some(g) = locked.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+                if let Some(existing) = g.messages.iter_mut().find(|gm| gm.id == initial_msg_id) {
+                  let mut mutated = false;
+                  if !clean_text.trim().is_empty() && clean_text.trim() != existing.content.trim() {
+                    existing.content = clean_text;
+                    mutated = true;
+                  }
+                  for new_item in cached_media {
+                    let dup = existing.media.iter().any(|em| {
+                      em.local_path
+                        .as_ref()
+                        .zip(new_item.local_path.as_ref())
+                        .is_some_and(|(a, b)| a == b)
+                        || (!em.url.is_empty() && em.url == new_item.url)
+                    });
+                    if !dup {
+                      existing.media.push(new_item);
+                      mutated = true;
+                    }
+                  }
+                  if mutated {
+                    existing.status = GroupReplyStatus::Done;
+                    existing.error = None;
+                    existing.pending_approval = None;
+                    locked.persist_or_notify(MessageWrites::All);
+                    emitted_snap = Some(Self::snapshot_from_locked(&locked));
+                  }
+                } else {
+                  msg_missing = true;
+                }
+              } else {
+                msg_missing = true;
+              }
+            }
+            if let Some(snap) = emitted_snap {
+              mgr.emit_snapshot(&app_h, &snap);
+            }
+            if msg_missing {
+              let _ = cancel_tx.send(true);
+              break;
+            }
+          }
+          crate::protocol_muse::MuseFollowupEvent::NeedsApproval { approval } => {
+            mgr
+              .update_group_message_approval_state(
+                &app_h,
+                &group_id,
+                &initial_msg_id,
+                GroupReplyStatus::WaitingApproval,
+                None,
+                Some(None),
+                Some(Some(approval)),
+                true,
+              )
+              .await;
+            break;
+          }
+        }
+      }
+
+      let _ = poller_handle.await;
+      if let Ok(mut map) = mgr.group_muse_watchers.lock() {
+        if let Some(cur_tx) = map.get(&watcher_key) {
+          if cur_tx.same_channel(&cancel_tx) {
+            map.remove(&watcher_key);
+          }
+        }
+      }
+    });
   }
 
   #[allow(clippy::too_many_arguments)]

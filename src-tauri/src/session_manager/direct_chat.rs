@@ -669,7 +669,18 @@ impl SessionManager {
         crate::protocol_client::ProtocolOutcome::NeedsApproval { .. } => Ok(self.get_snapshot().await),
       }
     } else if key.provider_id.is_muse() {
-      match crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header).await {
+      let mut outcome =
+        crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header).await;
+      if matches!(outcome, crate::protocol_client::ProtocolOutcome::NeedsAuth(_)) && was_authenticated {
+        self.invalidate_windows_protocol_cookie_cache(&base_account_key(&key));
+        if let Ok(fresh_cookie) = self.read_protocol_cookie_header_for_key(app, &key).await {
+          if !fresh_cookie.trim().is_empty() && fresh_cookie != cookie_header {
+            outcome =
+              crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &fresh_cookie).await;
+          }
+        }
+      }
+      match outcome {
         crate::protocol_client::ProtocolOutcome::Ok(st) => {
           let _ = self
             .apply_detected_metadata(
@@ -3907,18 +3918,31 @@ impl SessionManager {
             )
             .await
           } else if key.provider_id.is_muse() {
-            crate::protocol_muse::resolve_approval_and_resume_in_session(
-              proxy_url.as_ref(),
-              &cookie_header,
-              approval.conversation_id.as_deref(),
-              &approval.approval_id,
-              &clean_decision,
-              approval.message_revision,
-              approval.allow_always_scope.as_deref(),
-              None,
-              Some(prog_tx.clone()),
-            )
-            .await
+            let muse_sid = bound_thread_url
+              .as_deref()
+              .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url)
+              .or_else(|| {
+                approval
+                  .conversation_id
+                  .as_deref()
+                  .map(str::trim)
+                  .filter(|s| !s.is_empty())
+                  .map(ToString::to_string)
+              });
+            mgr
+              .resolve_muse_approval_with_tracking(
+                &key,
+                proxy_url.as_ref(),
+                &cookie_header,
+                muse_sid.as_deref(),
+                &approval.approval_id,
+                &clean_decision,
+                approval.message_revision,
+                approval.allow_always_scope.as_deref(),
+                Some(prog_tx.clone()),
+                !is_negative_approval_decision(&clean_decision),
+              )
+              .await
           } else {
             crate::protocol_client::ProtocolOutcome::FallbackWebView("该服务暂不支持原地授权确认".to_string())
           };
@@ -4351,23 +4375,36 @@ impl SessionManager {
         )
         .await
       } else if member_key.provider_id.is_muse() {
-        crate::protocol_muse::resolve_approval_and_resume_in_session(
+        mgr.cancel_group_muse_watcher(&member_key.uuid, &gid);
+        let muse_sid = bound_thread_url
+          .as_deref()
+          .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url)
+          .or_else(|| {
+            approval
+              .conversation_id
+              .as_deref()
+              .map(str::trim)
+              .filter(|s| !s.is_empty())
+              .map(ToString::to_string)
+          });
+        Box::pin(mgr.resolve_muse_approval_with_tracking(
+          &member_key,
           proxy_url.as_ref(),
           &cookie_header,
-          approval.conversation_id.as_deref(),
+          muse_sid.as_deref(),
           &approval.approval_id,
           &clean_decision,
           approval.message_revision,
           approval.allow_always_scope.as_deref(),
-          None,
           Some(prog_tx.clone()),
-        )
+          !is_negative_approval_decision(&clean_decision),
+        ))
         .await
       } else {
         crate::protocol_client::ProtocolOutcome::FallbackWebView("该服务暂不支持原地授权确认".to_string())
       };
 
-      let outcome = auto_resolve_protocol_approvals(
+      let outcome = Box::pin(auto_resolve_protocol_approvals(
         &member_key.provider_id,
         proxy_url.as_ref(),
         &cookie_header,
@@ -4376,19 +4413,20 @@ impl SessionManager {
         !is_negative_approval_decision(&clean_decision),
         initial_outcome,
         Some(prog_tx),
-      )
+      ))
       .await;
       drop(_member_guard);
       let _ = fwd_handle.await;
 
       match outcome {
         crate::protocol_client::ProtocolOutcome::Ok(reply) => {
+          let reply_thread_url = reply.thread_url.clone();
           if let Some(new_thread) = reply.thread_url {
             mgr
               .save_group_thread_url_binding(&app_handle, &gid, &member_key, new_thread)
               .await;
           }
-          if !reply.media.is_empty() {
+          let cached_media_count = if !reply.media.is_empty() {
             let cached = Self::cache_group_media_attachments(
               &app_data_dir,
               &member_key.provider_id,
@@ -4397,10 +4435,14 @@ impl SessionManager {
               reply.media,
             )
             .await;
+            let n = cached.len();
             mgr
               .update_group_message_media(&app_handle, &gid, &mid, cached)
               .await;
-          }
+            n
+          } else {
+            0
+          };
           let final_text = merge_protocol_reply_text(&base_text, &reply.text);
           let updated_done = mgr
             .update_group_message_state(
@@ -4415,6 +4457,57 @@ impl SessionManager {
             .await;
           if !updated_done {
             return;
+          }
+          if member_key.provider_id.is_muse()
+            && !is_negative_approval_decision(&clean_decision)
+            && crate::desktop_tools::parse_desktop_action_blocks(&final_text).is_empty()
+          {
+            let muse_sid = reply_thread_url
+              .as_deref()
+              .or(bound_thread_url.as_deref())
+              .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url)
+              .or_else(|| {
+                approval
+                  .conversation_id
+                  .as_deref()
+                  .map(str::trim)
+                  .filter(|s| !s.is_empty())
+                  .map(ToString::to_string)
+              });
+            let is_choice_card = final_text.contains("[[muse_options]]")
+              || crate::protocol_muse::muse_text_asks_user_choice(&final_text);
+            if let Some(sid) = muse_sid {
+              if !is_choice_card {
+                let total_media_count = {
+                  let locked = mgr.inner.lock().await;
+                  locked
+                    .store
+                    .group_chats
+                    .iter()
+                    .find(|g| g.id == gid)
+                    .and_then(|g| g.messages.iter().find(|m| m.id == mid))
+                    .map(|m| m.media.len())
+                    .unwrap_or(cached_media_count)
+                };
+                let wants_async = crate::protocol_muse::muse_text_promises_async_media(&final_text)
+                  || (total_media_count == 0
+                    && crate::protocol_muse::muse_text_mentions_media_kind(&final_text).is_some());
+                let max_watch_secs = if wants_async { 720 } else { 180 };
+                mgr.spawn_group_muse_followup_watcher(
+                  &app_handle,
+                  gid.clone(),
+                  member_key.uuid.clone(),
+                  mid.clone(),
+                  sid,
+                  final_text.clone(),
+                  total_media_count,
+                  Some(approval.approval_id.clone()),
+                  max_watch_secs,
+                  proxy_url.clone(),
+                  cookie_header.clone(),
+                );
+              }
+            }
           }
           let mut workflow_resume_mid = mid.clone();
           if !member_key.provider_id.is_external() {
