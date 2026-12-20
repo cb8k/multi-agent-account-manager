@@ -295,6 +295,16 @@ pub fn build_webview_desktop_bridge_js(
   format!(
     r#"(function() {{
   try {{
+    var isTopFrame = false;
+    try {{
+      isTopFrame = (window.self === window.top) && (window.parent === window) && !window.frameElement;
+    }} catch (_) {{
+      isTopFrame = false;
+    }}
+    if (!isTopFrame) return;
+    var pageProto = '';
+    try {{ pageProto = String(window.location && window.location.protocol || '').toLowerCase(); }} catch (_) {{}}
+    if (pageProto !== 'http:' && pageProto !== 'https:') return;
     var hosts = {hosts_json};
     var protocolHint = {protocol_json};
     var isDesktop = {desktop_flag};
@@ -777,8 +787,8 @@ pub fn build_webview_desktop_bridge_js(
 
     function ensureBadge() {{
       if (!document.body) return;
-      var old = document.querySelector('[data-dh-pill]');
-      if (old) old.remove();
+      var olds = document.querySelectorAll('[data-dh-pill]');
+      for (var oi = 0; oi < olds.length; oi++) olds[oi].remove();
       if (!window.__diehaoDesktopHosts || !window.__diehaoDesktopHosts.length) return;
       var pill = document.createElement('div');
       pill.setAttribute('data-dh-pill', '1');
@@ -824,6 +834,15 @@ pub fn build_webview_desktop_bridge_js(
       pill.appendChild(pop);
       document.body.appendChild(pill);
     }}
+
+    window.__diehaoInjectProtocolHint = function() {{
+      var inp = findChatInput();
+      if (!inp) return false;
+      var curVal = (inp.value || inp.textContent || '').trim();
+      var combined = window.__diehaoDesktopProtocolHint + (curVal ? ('\n\n我的指令：' + curVal) : '\n\n请先等待我描述具体要电脑做的事。');
+      fillInputElement(inp, combined);
+      return true;
+    }};
 
     window.__diehaoUpdateHosts = function(newHosts, newHint) {{
       window.__diehaoDesktopHosts = newHosts || [];
