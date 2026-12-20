@@ -321,6 +321,7 @@ export interface AppSettings {
   telemetryEnabled?: boolean;
   diagUploadEnabled?: boolean;
   diagUploadExpiresAtMs?: number;
+  persistentNotificationEnabled?: boolean;
   globalShortcut: string;
   autoApprove: boolean;
   isolateSameProxyKeepAlive: boolean;
@@ -789,6 +790,21 @@ export interface AccountPageError {
   message: string;
 }
 
+export interface QuotaSourceView {
+  id: string;
+  provider: string;
+  providerLabel: string;
+  name: string;
+  keyHint: string;
+  baseUrl: string | null;
+  createdAtMs: number;
+  lastCheckedAtMs: number;
+  lastError: string | null;
+  quotaText: string | null;
+  quotaPercent: number | null;
+  quotaDetail: QuotaDetail | null;
+}
+
 export interface ManagerSnapshot {
   stateVersion?: number;
   platform: string;
@@ -830,6 +846,8 @@ export interface ManagerSnapshot {
   remoteHosts?: RemoteHostPresence[];
   remoteControlSyncAllowed?: boolean;
   cloudAccount?: CloudAccountSnapshot;
+  quotaSources?: QuotaSourceView[];
+  persistentNotificationPreview?: string;
 }
 
 export interface UpdateCheckResult {

@@ -1,4 +1,9 @@
 use crate::group_transport;
+use crate::quota_sources::{
+  fetch_quota_source, provider_spec, QuotaSourceView,
+  QUOTA_SOURCE_POLL_INTERVAL_MS,
+};
+use crate::storage::QuotaSourceRecord;
 use crate::group_transport::ResolvedMemberTransport;
 use crate::note_agent;
 use crate::platform::{self, current_platform_name, ProxyTestResult};
@@ -158,6 +163,12 @@ pub struct ManagerSnapshot {
   pub remote_control_sync_allowed: bool,
   #[serde(default)]
   pub cloud_account: crate::storage::CloudAccountSnapshot,
+  /// Cekindo Lab 只读额度源（掩码视图，不含完整 key）。
+  #[serde(default)]
+  pub quota_sources: Vec<QuotaSourceView>,
+  /// 常驻通知一行摘要预览（与 Android 通知同一文案）。
+  #[serde(default)]
+  pub persistent_notification_preview: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2425,6 +2436,15 @@ impl SessionManager {
       } else {
         Vec::new()
       },
+      quota_sources: locked
+        .store
+        .quota_sources
+        .iter()
+        .map(QuotaSourceView::from)
+        .collect(),
+      persistent_notification_preview: crate::widget_data::notification_summary_line(
+        &locked.store,
+      ),
     }
   }
 
@@ -4103,6 +4123,223 @@ impl SessionManager {
       &format!("diag upload {}", if enabled { "enabled (7d)" } else { "disabled" }),
     );
     Ok(out)
+  }
+
+
+  // ---------- Cekindo Lab 只读额度源 / 常驻通知 / 桌面组件 ----------
+
+  pub async fn add_quota_source(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    provider: &str,
+    name: &str,
+    api_key: &str,
+    base_url: Option<&str>,
+  ) -> Result<ManagerSnapshot, String> {
+    let spec = provider_spec(provider.trim())
+      .ok_or_else(|| "不支持的额度源类型".to_string())?;
+    let key = api_key.trim();
+    if key.is_empty() {
+      return Err("请填写 API key".to_string());
+    }
+    let clean_base = base_url
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+      .map(|s| s.trim_end_matches('/').to_string());
+    if let Some(base) = &clean_base {
+      if !(base.starts_with("https://")
+        || base.starts_with("http://127.0.0.1")
+        || base.starts_with("http://localhost"))
+      {
+        return Err("端点地址必须为 https:// 开头".to_string());
+      }
+    }
+    let record = QuotaSourceRecord {
+      id: Uuid::new_v4().to_string(),
+      provider: spec.id.to_string(),
+      name: {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+          spec.label.to_string()
+        } else {
+          trimmed.chars().take(40).collect()
+        }
+      },
+      api_key: key.to_string(),
+      base_url: clean_base,
+      created_at_ms: now_ms(),
+      last_checked_at_ms: 0,
+      last_error: None,
+      quota_text: None,
+      quota_percent: None,
+      quota_detail: None,
+    };
+    {
+      let mut locked = self.inner.lock().await;
+      locked.store.quota_sources.push(record);
+      locked.persist()?;
+    }
+    crate::observability::log_event(
+      "INFO",
+      "quota-source",
+      &format!("added {} quota source", spec.id),
+    );
+    // 添加后立即查一次（失败也保留记录并显示查询失败，不回滚）。
+    self.refresh_quota_sources(app, true).await
+  }
+
+  pub async fn delete_quota_source(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    id: &str,
+  ) -> Result<ManagerSnapshot, String> {
+    {
+      let mut locked = self.inner.lock().await;
+      let before = locked.store.quota_sources.len();
+      locked.store.quota_sources.retain(|source| source.id != id);
+      if locked.store.quota_sources.len() == before {
+        return Err("额度源不存在".to_string());
+      }
+      locked.persist()?;
+    }
+    self.push_widget_payload(app, true).await;
+    let snap = self.get_snapshot().await;
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  /// 刷新额度源：force=true 全查；否则只查距上次 ≥30 分钟的。逐个错峰 2 秒。
+  pub async fn refresh_quota_sources(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    force: bool,
+  ) -> Result<ManagerSnapshot, String> {
+    let due: Vec<QuotaSourceRecord> = {
+      let locked = self.inner.lock().await;
+      let now = now_ms();
+      locked
+        .store
+        .quota_sources
+        .iter()
+        .filter(|source| {
+          force
+            || now.saturating_sub(source.last_checked_at_ms) >= QUOTA_SOURCE_POLL_INTERVAL_MS
+        })
+        .cloned()
+        .collect()
+    };
+    for (idx, record) in due.iter().enumerate() {
+      if idx > 0 {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+      }
+      let outcome = fetch_quota_source(record).await;
+      let mut locked = self.inner.lock().await;
+      if let Some(slot) = locked
+        .store
+        .quota_sources
+        .iter_mut()
+        .find(|source| source.id == record.id)
+      {
+        slot.last_checked_at_ms = now_ms();
+        match outcome {
+          Ok(result) => {
+            slot.quota_text = Some(result.quota_text);
+            slot.quota_percent = result.quota_percent;
+            slot.quota_detail = Some(result.detail);
+            slot.last_error = None;
+          }
+          Err(error) => {
+            // 失败保留旧额度并标记，绝不写假 0；错误文案已脱敏。
+            slot.last_error = Some(error);
+          }
+        }
+      }
+      locked.persist_or_notify(MessageWrites::Unchanged);
+    }
+    let snap = self.get_snapshot().await;
+    if !due.is_empty() {
+      self.push_widget_payload(app, true).await;
+      self.emit_snapshot(app, &snap);
+    }
+    Ok(snap)
+  }
+
+  /// 常驻通知开关：默认关（opt-in，与诊断上传同惯例）；开启后锁屏可见一行摘要。
+  pub async fn set_persistent_notification(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    enabled: bool,
+  ) -> Result<bool, String> {
+    {
+      let mut locked = self.inner.lock().await;
+      locked.store.settings.persistent_notification_enabled = enabled;
+      locked.persist()?;
+    }
+    self.push_widget_payload(app, true).await;
+    Ok(enabled)
+  }
+
+  /// 把组件/通知 payload 推给 Android 原生侧；桌面与 iOS 为 no-op，不报错。
+  pub async fn push_widget_payload(&self, app: &AppHandle, force: bool) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_PAYLOAD_HASH: AtomicU64 = AtomicU64::new(0);
+    let (payload, notification_enabled) = {
+      let locked = self.inner.lock().await;
+      (
+        crate::widget_data::build_widget_payload(&locked.store, now_ms()),
+        locked.store.settings.persistent_notification_enabled,
+      )
+    };
+    // 变化检测忽略 updated_at_ms，避免每分钟无谓推送。
+    let mut hash_input = payload.clone();
+    hash_input.updated_at_ms = 0;
+    let serialized = serde_json::to_string(&hash_input).unwrap_or_default();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in serialized.bytes() {
+      hash ^= u64::from(byte);
+      hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    if !force && LAST_PAYLOAD_HASH.load(Ordering::Relaxed) == hash {
+      return;
+    }
+    LAST_PAYLOAD_HASH.store(hash, Ordering::Relaxed);
+    #[cfg(target_os = "android")]
+    {
+      let body = serde_json::json!({
+        "payloadJson": serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string()),
+        "persistentNotificationEnabled": notification_enabled,
+      });
+      if let Err(error) =
+        crate::platform::mobile::update_widget_data(app, body).await
+      {
+        crate::observability::log_event(
+          "WARN",
+          "widget",
+          &format!("update widget data failed: {error}"),
+        );
+      }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+      let _ = (app, notification_enabled, payload);
+    }
+  }
+
+  /// 后台循环：额度源 30 分钟低频轮询 + 组件 payload 变化推送（本地组装，1 分钟一检）。
+  pub fn start_quota_widget_loop(self: &Arc<Self>, app: AppHandle) {
+    let mgr = Arc::clone(self);
+    tauri::async_runtime::spawn(async move {
+      tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+      let _ = mgr.refresh_quota_sources(&app, false).await;
+      mgr.push_widget_payload(&app, true).await;
+      let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+      interval.tick().await;
+      loop {
+        interval.tick().await;
+        let _ = mgr.refresh_quota_sources(&app, false).await;
+        mgr.push_widget_payload(&app, false).await;
+      }
+    });
   }
 
   async fn diag_upload_tick(&self) {

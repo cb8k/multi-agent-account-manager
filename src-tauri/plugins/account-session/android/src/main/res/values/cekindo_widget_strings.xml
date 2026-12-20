@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cekindo_widget_quota_info_desc">King 与成员额度总览</string>
+    <string name="cekindo_widget_task_info_desc">群任务完成进度</string>
+    <string name="cekindo_widget_members_info_desc">每个成员一句话当前工作/最新结果</string>
+    <string name="cekindo_widget_coding_plan_info_desc">OpenCode/MiniMax/智谱/Kimi/DeepSeek 只读额度</string>
+</resources>

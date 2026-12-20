@@ -85,6 +85,12 @@ class UiLanguageArgs {
 }
 
 @InvokeArg
+class UpdateWidgetDataArgs {
+    var payloadJson: String = "{}"
+    var persistentNotificationEnabled: Boolean = false
+}
+
+@InvokeArg
 class SubscribeEventsArgs {
     lateinit var channel: Channel
 }
@@ -256,6 +262,20 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
     fun setUiLanguage(invoke: Invoke) {
         AccountSessionLanguage.setEnglish(activity, invoke.parseArgs(UiLanguageArgs::class.java).english)
         invoke.resolve(JSObject())
+    }
+
+    @Command
+    fun updateWidgetData(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(UpdateWidgetDataArgs::class.java)
+            val context = activity.applicationContext
+            CekindoWidgetStore.save(context, args.payloadJson, args.persistentNotificationEnabled)
+            CekindoWidgetRenderer.refreshAll(context)
+            CekindoPersistentNotification.refresh(context)
+            invoke.resolve(JSObject())
+        } catch (t: Throwable) {
+            invoke.reject(t.message ?: "更新桌面组件失败")
+        }
     }
 
     @Command

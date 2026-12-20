@@ -168,6 +168,10 @@ const APP_COMMANDS: &[&str] = &[
   "test_mcp_server",
   "pick_local_attachment_files",
   "stop_group_relay",
+  "add_quota_source",
+  "delete_quota_source",
+  "refresh_quota_sources",
+  "set_persistent_notification",
 ];
 
 fn inject_local_build_env() {

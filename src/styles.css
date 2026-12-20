@@ -16327,3 +16327,99 @@ body.wx-split-dragging {
 :root[data-theme="dark"] .welfare-warn-text {
   color: #fbbf24;
 }
+
+/* Cekindo Lab 只读额度源：Y8K 深空底 + 轨道环 + 全息紫青粉 */
+.quota-source-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  padding: 12px 14px;
+  margin: 8px 0;
+  color: #e8e6ff;
+  background: linear-gradient(135deg, #0b0620 0%, #1b0f3b 55%, #062a33 100%);
+  border: 1px solid rgba(139, 124, 255, 0.35);
+}
+.quota-source-card::after {
+  content: "";
+  position: absolute;
+  width: 110px;
+  height: 110px;
+  right: -34px;
+  top: -44px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(77, 232, 255, 0.45);
+  box-shadow: 0 0 0 14px rgba(255, 110, 199, 0.08);
+  pointer-events: none;
+}
+.quota-source-card.is-failed {
+  border-color: rgba(255, 110, 199, 0.55);
+}
+.quota-source-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+  z-index: 1;
+}
+.quota-source-orbit {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #4de8ff, #8b7cff 60%, #ff6ec7);
+  box-shadow: 0 0 10px rgba(77, 232, 255, 0.8);
+  flex: none;
+}
+.quota-source-name {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.quota-source-key {
+  color: #9d97c7;
+  font-size: 12px;
+  margin-right: auto;
+}
+.quota-source-card .quota-plan-label,
+.quota-source-card .quota-val {
+  color: #e8e6ff;
+}
+.quota-source-card .quota-bar-track {
+  background: rgba(42, 33, 80, 0.55);
+}
+.quota-source-card .quota-bar-fill {
+  background: linear-gradient(90deg, #8b7cff, #4de8ff, #ff6ec7);
+}
+.quota-source-card .quota-sub-text,
+.quota-source-meta {
+  color: #9d97c7;
+  font-size: 12px;
+}
+.quota-source-status {
+  padding: 6px 0 2px;
+  color: #c9c4f2;
+}
+.quota-source-status.failed {
+  color: #ff6ec7;
+  font-weight: 600;
+}
+.quota-source-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 10px;
+}
+.quota-source-form #quota-source-api-key,
+.quota-source-form #quota-source-base-url {
+  grid-column: 1 / -1;
+}
+.quota-source-form #quota-source-add-btn {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+.quota-source-avatar {
+  background: linear-gradient(135deg, #1b0f3b, #062a33);
+  color: #4de8ff;
+  border: 1px solid rgba(139, 124, 255, 0.5);
+}
+.quota-source-pill {
+  color: #ff6ec7;
+}

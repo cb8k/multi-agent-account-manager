@@ -157,6 +157,21 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
     .build()
 }
 
+/// Cekindo Lab：把组件/常驻通知 payload 推给 Android 原生侧（SharedPreferences 桥接）。
+#[cfg(target_os = "android")]
+pub async fn update_widget_data(
+  app: &AppHandle,
+  payload: serde_json::Value,
+) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>("updateWidgetData", payload)
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(mobile)]
 pub async fn subscribe_events(
   app: &AppHandle,

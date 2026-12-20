@@ -748,6 +748,9 @@ pub struct AppSettings {
   pub diag_upload_enabled: bool,
   #[serde(default)]
   pub diag_upload_expires_at_ms: u64,
+  /// Cekindo Lab 常驻通知（锁屏额度摘要）：默认关，用户主动开（与诊断上传同为 opt-in 惯例）。
+  #[serde(default)]
+  pub persistent_notification_enabled: bool,
   #[serde(default = "default_global_shortcut")]
   pub global_shortcut: String,
   #[serde(default = "default_ui_zoom_percent")]
@@ -818,6 +821,7 @@ impl Default for AppSettings {
       telemetry_enabled: false,
       diag_upload_enabled: false,
       diag_upload_expires_at_ms: 0,
+      persistent_notification_enabled: false,
       global_shortcut: default_global_shortcut(),
       ui_zoom_percent: default_ui_zoom_percent(),
       download_directory: None,
@@ -1309,6 +1313,50 @@ impl ExternalAgentRecord {
   }
 }
 
+
+/// Cekindo Lab 只读额度源（Coding Plan）：只定时查用量进看板，不进群、不聊天。
+/// api_key 只存本地 store（与外部成员凭据同级），不进同步包、不进日志、快照只回掩码。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaSourceRecord {
+  pub id: String,
+  /// opencode | minimax | zhipu | kimi | deepseek
+  pub provider: String,
+  pub name: String,
+  #[serde(default)]
+  pub api_key: String,
+  /// 区域/自建端点覆盖（如 MiniMax 国际版、智谱 z.ai）；空 = 用 provider 默认端点。
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub base_url: Option<String>,
+  #[serde(default)]
+  pub created_at_ms: u64,
+  #[serde(default)]
+  pub last_checked_at_ms: u64,
+  /// 最近一次查询失败原因（已脱敏）；成功后清空。失败时保留旧额度并标记，不显示假 0。
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub last_error: Option<String>,
+  #[serde(default)]
+  pub quota_text: Option<String>,
+  /// 剩余百分比（与 AccountRecord.quota_percent 同语义）；余额型（DeepSeek）为 None。
+  #[serde(default)]
+  pub quota_percent: Option<u8>,
+  #[serde(default)]
+  pub quota_detail: Option<QuotaDetail>,
+}
+
+impl QuotaSourceRecord {
+  /// 给前端/日志看的掩码：只露尾 4 位。
+  pub fn key_hint(&self) -> String {
+    let key = self.api_key.trim();
+    let tail: String = key.chars().rev().take(4).collect::<String>().chars().rev().collect();
+    if tail.is_empty() {
+      String::new()
+    } else {
+      format!("••••{tail}")
+    }
+  }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupMediaAttachment {
@@ -1741,6 +1789,8 @@ pub struct AccountsStoreFile {
   pub group_chats: Vec<GroupChatRecord>,
   #[serde(default)]
   pub external_agents: Vec<ExternalAgentRecord>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub quota_sources: Vec<QuotaSourceRecord>,
   #[serde(default)]
   pub cue_direct_chats: Vec<CueDirectChatRecord>,
   #[serde(default)]
@@ -1766,6 +1816,7 @@ impl Default for AccountsStoreFile {
       pending_cleanup: Vec::new(),
       group_chats: Vec::new(),
       external_agents: Vec::new(),
+      quota_sources: Vec::new(),
       cue_direct_chats: Vec::new(),
       proxy_pools: Vec::new(),
       custom_providers: Vec::new(),

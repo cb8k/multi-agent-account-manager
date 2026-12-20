@@ -19,6 +19,8 @@ mod protocol_gemini;
 mod protocol_hark;
 mod protocol_muse;
 mod protocol_xiaodou;
+mod quota_sources;
+mod widget_data;
 mod providers;
 mod proxy_bridge;
 mod self_hosted_sync;
@@ -1661,6 +1663,64 @@ async fn set_diag_upload(
   }
   let (enabled, expires_at_ms) = mgr.set_diag_upload(enabled).await?;
   Ok(serde_json::json!({ "enabled": enabled, "expiresAtMs": expires_at_ms }))
+}
+
+
+#[tauri::command]
+async fn add_quota_source(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider: String,
+  name: String,
+  api_key: String,
+  base_url: Option<String>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可添加额度源".to_string());
+  }
+  mgr
+    .add_quota_source(&app, &provider, &name, &api_key, base_url.as_deref())
+    .await
+}
+
+#[tauri::command]
+async fn delete_quota_source(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  id: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可删除额度源".to_string());
+  }
+  mgr.delete_quota_source(&app, &id).await
+}
+
+#[tauri::command]
+async fn refresh_quota_sources(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可刷新额度源".to_string());
+  }
+  mgr.refresh_quota_sources(&app, true).await
+}
+
+#[tauri::command]
+async fn set_persistent_notification(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  enabled: bool,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可修改常驻通知开关".to_string());
+  }
+  let enabled = mgr.set_persistent_notification(&app, enabled).await?;
+  Ok(serde_json::json!({ "enabled": enabled }))
 }
 
 #[tauri::command]
@@ -3917,6 +3977,7 @@ pub fn run() {
         });
       }
       session_mgr.start_observability_loop();
+      session_mgr.start_quota_widget_loop(app.handle().clone());
       tauri::async_runtime::spawn(async move {
         mgr_for_boot.run_startup_tasks(&app_for_boot).await;
       });
@@ -4101,6 +4162,10 @@ pub fn run() {
       export_diagnostic_bundle,
       submit_diagnostic_report,
       set_diag_upload,
+      add_quota_source,
+      delete_quota_source,
+      refresh_quota_sources,
+      set_persistent_notification,
     ])
     .build(tauri::generate_context!())
     .expect("error while building tauri application")

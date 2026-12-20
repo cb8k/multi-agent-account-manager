@@ -142,6 +142,7 @@ import type {
   ProxyPool,
   ProxyTestResult,
   QuotaDetail,
+  QuotaSourceView,
   ScanQrResult,
   SelfHostedDeviceInfo,
   SiteAdaptersSnapshot,
@@ -5972,6 +5973,7 @@ function renderDesktopContactsTab(
     </div>
     <div class="wx-contacts-scroll-body">
       ${sectionsHtml}
+      ${renderQuotaSourcesContactsSection(state)}
       ${extSectionHtml}
       ${groupsSectionHtml}
     </div>
@@ -7873,6 +7875,102 @@ function renderQuotaDetailPanel(
   `;
 }
 
+
+// ---------- Cekindo Lab 只读额度源（Coding Plan） ----------
+const QUOTA_SOURCE_PROVIDERS: Array<{ id: string; label: string; keyHint: string; baseHint: string }> = [
+  { id: "opencode", label: "OpenCode Go", keyHint: "OpenCode Go API key", baseHint: "默认 https://opencode.ai" },
+  { id: "minimax", label: "MiniMax", keyHint: "MiniMax Token Plan key", baseHint: "国内默认 minimaxi.com，国际版填 https://www.minimax.io" },
+  { id: "zhipu", label: "智谱 GLM", keyHint: "智谱 API key（裸 key）", baseHint: "国内默认 open.bigmodel.cn，国际版填 https://api.z.ai" },
+  { id: "kimi", label: "Kimi For Coding", keyHint: "sk-kimi-…", baseHint: "默认 https://api.kimi.com" },
+  { id: "deepseek", label: "DeepSeek", keyHint: "DeepSeek API key", baseHint: "默认 https://api.deepseek.com" },
+];
+let quotaSourceForm = { provider: "opencode", name: "", apiKey: "", baseUrl: "" };
+let quotaSourceBusy = false;
+let quotaSourceError: string | null = null;
+
+function quotaSourceStatusText(source: QuotaSourceView): string {
+  if (source.lastError && !source.quotaText) return t("查询失败");
+  if (source.lastError) return `${source.quotaText}（${t("查询失败")}）`;
+  return source.quotaText || t("尚未查询");
+}
+
+function renderQuotaSourceCard(source: QuotaSourceView): string {
+  const failed = Boolean(source.lastError);
+  const detailHtml = source.quotaDetail
+    ? renderQuotaDetailPanel(source.quotaDetail, failed ? "low" : "normal", false)
+    : `<div class="quota-source-status ${failed ? "failed" : ""}">${escapeHtml(quotaSourceStatusText(source))}</div>`;
+  const checkedText = source.lastCheckedAtMs
+    ? t("上次查询 {0}", new Date(source.lastCheckedAtMs).toLocaleTimeString())
+    : t("尚未查询");
+  return `
+    <div class="quota-source-card ${failed ? "is-failed" : ""}">
+      <div class="quota-source-head">
+        <span class="quota-source-orbit" aria-hidden="true"></span>
+        <span class="quota-source-name">${escapeHtml(source.name)}</span>
+        <span class="wx-brand-tag">${escapeHtml(source.providerLabel)}</span>
+        <span class="quota-source-key">${escapeHtml(source.keyHint)}</span>
+        <button class="btn mini-test-btn danger-outline" data-delete-quota-source="${escapeHtml(source.id)}" type="button" ${quotaSourceBusy ? "disabled" : ""}>${tHtml("删除")}</button>
+      </div>
+      ${detailHtml}
+      <div class="quota-source-meta">${escapeHtml(checkedText)}${failed && source.lastError ? ` · ${escapeHtml(tBackend(source.lastError))}` : ""}</div>
+    </div>
+  `;
+}
+
+function renderQuotaSourcesSettingsCard(state: ManagerSnapshot): string {
+  const sources = state.quotaSources ?? [];
+  const provider = QUOTA_SOURCE_PROVIDERS.find((p) => p.id === quotaSourceForm.provider) ?? QUOTA_SOURCE_PROVIDERS[0];
+  return `
+    <div class="setting-field quota-sources-field">
+      <div class="setting-field-head">
+        <span class="modal-desc">${tHtml("只读额度源（Coding Plan）")}</span>
+        <button id="quota-source-refresh-btn" class="btn mini-test-btn" type="button" ${quotaSourceBusy || sources.length === 0 ? "disabled" : ""}>${quotaSourceBusy ? tHtml("查询中...") : tHtml("立即查询")}</button>
+      </div>
+      <div class="modal-hint">${tHtml("OpenCode / MiniMax / 智谱 GLM / Kimi / DeepSeek 只看额度、混排进额度看板，不进群不聊天。每 30 分钟自动查询一次；key 只存本机，不上传、不进同步与日志。")}</div>
+      ${sources.map((source) => renderQuotaSourceCard(source)).join("")}
+      <div class="quota-source-form">
+        <select id="quota-source-provider" class="modal-input setting-select" ${quotaSourceBusy ? "disabled" : ""}>
+          ${QUOTA_SOURCE_PROVIDERS.map((p) => `<option value="${p.id}" ${p.id === quotaSourceForm.provider ? "selected" : ""}>${escapeHtml(p.label)}</option>`).join("")}
+        </select>
+        <input id="quota-source-name" class="modal-input" maxlength="40" placeholder="${tHtml("名称（选填）")}" value="${escapeHtml(quotaSourceForm.name)}" autocomplete="off" ${quotaSourceBusy ? "disabled" : ""} />
+        <input id="quota-source-api-key" class="modal-input" type="password" placeholder="${escapeHtml(provider.keyHint)}" value="${escapeHtml(quotaSourceForm.apiKey)}" autocomplete="off" spellcheck="false" ${quotaSourceBusy ? "disabled" : ""} />
+        <input id="quota-source-base-url" class="modal-input" placeholder="${escapeHtml(provider.baseHint)}" value="${escapeHtml(quotaSourceForm.baseUrl)}" autocomplete="off" spellcheck="false" ${quotaSourceBusy ? "disabled" : ""} />
+        <button id="quota-source-add-btn" class="btn primary mini-test-btn" type="button" ${quotaSourceBusy ? "disabled" : ""}>${quotaSourceBusy ? tHtml("添加中...") : tHtml("添加额度源")}</button>
+      </div>
+      ${quotaSourceError ? `<div class="modal-hint error-hint">${escapeHtml(quotaSourceError)}</div>` : ""}
+    </div>
+  `;
+}
+
+function renderQuotaSourcesContactsSection(state: ManagerSnapshot): string {
+  const sources = state.quotaSources ?? [];
+  if (sources.length === 0) return "";
+  return `
+    <div class="wx-contact-section">
+      <div class="wx-group-head">
+        <span class="wx-group-icon-pill quota-source-pill">◐</span>
+        <span class="wx-group-title">${tHtml("Coding Plan 额度")}</span>
+        <span class="wx-group-count">${sources.length}</span>
+      </div>
+      <div class="wx-contact-items">
+        ${sources.map((source) => `
+          <div class="wx-contact-row quota-source-row" data-open-quota-dashboard="1">
+            <div class="wx-contact-avatar quota-source-avatar"><span>${escapeHtml(Array.from(source.name.trim())[0] || "Q")}</span></div>
+            <div class="wx-contact-meta">
+              <div class="wx-contact-name-row">
+                <span class="wx-contact-name">${escapeHtml(source.name)}</span>
+                <span class="wx-brand-tag">${escapeHtml(source.providerLabel)}</span>
+              </div>
+              <div class="wx-contact-sub ${source.lastError ? "warn" : ""}">${escapeHtml(quotaSourceStatusText(source))}</div>
+              ${source.quotaDetail ? renderQuotaDetailPanel(source.quotaDetail, source.lastError ? "low" : "normal", false) : ""}
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
 function setChatScrollTopProgrammatically(
   msgEl: HTMLElement,
   targetTop: number,
@@ -8559,6 +8657,8 @@ function currentProvider(state: ManagerSnapshot): ProviderInfo {
 
 // Otto 定制：中文更新说明（每版加一行，key 为版本号不带 v）
 const UPDATE_NOTES_ZH: Record<string, string> = {
+  "0.9.7":
+    "• 只读额度源：OpenCode/MiniMax/智谱/Kimi/DeepSeek 填 key 混排进额度看板\n• 常驻通知：锁屏一行看额度与群任务进度（设置→消息提醒，默认关）\n• 4 个大组件：额度总览/群任务进度/成员状态一句话/Coding Plan，可摆桌面与锁屏\n• 诊断日志自动上传开关（默认关，7天自动关，上报自建服务器）",
   "0.9.6":
     "• 群聊协议整轮自动重试：瞬时网络错误自动重跑\n• 审批卡处理大修：原生审批接口对接\n• 新增福利/抽奖/赞助（定制版已禁用，不连作者服务器）\n• 定制保留：群发主聊、批量权限、网络重试补丁、遥测默认关",
   "0.9.4":
@@ -10129,6 +10229,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         ${state.globalShortcutError && !modal.error ? `<div class="modal-hint error-hint">${escapeHtml(tBackend(state.globalShortcutError))}</div>` : `<div class="modal-hint">${tHtml("在任意应用中按下快捷键即可显示或隐藏主窗口；托盘菜单可完全退出。")}</div>`}
       </div>
       ` : ""}
+      ${renderQuotaSourcesSettingsCard(state)}
     `;
 
     const bulkPermRow = (key: string, label: string, checked: boolean) => `
@@ -10245,6 +10346,14 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     `;
 
     const notificationsTabHtml = `
+      <div class="setting-field">
+        <label class="setting-row" for="modal-persistent-notification-checkbox">
+          <span class="setting-label">${tHtml("常驻通知（锁屏额度摘要，默认关）")}</span>
+          <input id="modal-persistent-notification-checkbox" class="setting-checkbox" type="checkbox" ${state.settings.persistentNotificationEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
+        </label>
+        <div class="modal-hint">${tHtml("开启后通知栏常驻一行摘要，锁屏可见，点开进应用。当前摘要：{0}", escapeHtml(state.persistentNotificationPreview || "—"))}</div>
+        <div class="modal-hint">${tHtml("桌面/锁屏小组件：长按桌面添加「Cekindo Lab」组件组（额度总览 / 群任务进度 / 成员状态 / Coding Plan 额度）。")}</div>
+      </div>
       <div class="setting-field">
         <div class="setting-field-head">
           <span class="modal-desc">${tHtml("消息提醒与提示音（协议直聊 / 群聊回复）")}</span>
@@ -12852,6 +12961,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   </table>`
             }
           </div>
+          ${renderQuotaSourcesSettingsCard(state)}
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn primary" type="button">${tHtml("关闭")}</button>
           </div>
@@ -28489,6 +28599,101 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#open-dashboard-btn")?.addEventListener("click", () => {
     void openDashboardModal();
   });
+  // Cekindo Lab 只读额度源 + 常驻通知
+  document.querySelectorAll<HTMLElement>("[data-open-quota-dashboard]").forEach((el) => {
+    el.addEventListener("click", () => {
+      void openDashboardModal();
+    });
+  });
+  document.querySelector<HTMLSelectElement>("#quota-source-provider")?.addEventListener("change", (ev) => {
+    quotaSourceForm.provider = (ev.currentTarget as HTMLSelectElement).value;
+    quotaSourceError = null;
+    render();
+  });
+  document.querySelector<HTMLInputElement>("#quota-source-name")?.addEventListener("input", (ev) => {
+    quotaSourceForm.name = (ev.currentTarget as HTMLInputElement).value;
+  });
+  document.querySelector<HTMLInputElement>("#quota-source-api-key")?.addEventListener("input", (ev) => {
+    quotaSourceForm.apiKey = (ev.currentTarget as HTMLInputElement).value;
+  });
+  document.querySelector<HTMLInputElement>("#quota-source-base-url")?.addEventListener("input", (ev) => {
+    quotaSourceForm.baseUrl = (ev.currentTarget as HTMLInputElement).value;
+  });
+  document.querySelector("#quota-source-add-btn")?.addEventListener("click", async () => {
+    if (quotaSourceBusy) return;
+    if (!quotaSourceForm.apiKey.trim()) {
+      quotaSourceError = t("请填写 API key");
+      render();
+      return;
+    }
+    quotaSourceBusy = true;
+    quotaSourceError = null;
+    render();
+    try {
+      snapshot = await invoke<ManagerSnapshot>("add_quota_source", {
+        provider: quotaSourceForm.provider,
+        name: quotaSourceForm.name.trim(),
+        apiKey: quotaSourceForm.apiKey.trim(),
+        baseUrl: quotaSourceForm.baseUrl.trim() || null,
+      });
+      quotaSourceForm = { provider: quotaSourceForm.provider, name: "", apiKey: "", baseUrl: "" };
+    } catch (err) {
+      quotaSourceError = String(err);
+    } finally {
+      quotaSourceBusy = false;
+      render();
+    }
+  });
+  document.querySelector("#quota-source-refresh-btn")?.addEventListener("click", async () => {
+    if (quotaSourceBusy) return;
+    quotaSourceBusy = true;
+    quotaSourceError = null;
+    render();
+    try {
+      snapshot = await invoke<ManagerSnapshot>("refresh_quota_sources");
+    } catch (err) {
+      quotaSourceError = String(err);
+    } finally {
+      quotaSourceBusy = false;
+      render();
+    }
+  });
+  document.querySelectorAll<HTMLElement>("[data-delete-quota-source]").forEach((el) => {
+    el.addEventListener("click", async () => {
+      if (quotaSourceBusy) return;
+      const id = el.dataset.deleteQuotaSource;
+      if (!id) return;
+      quotaSourceBusy = true;
+      render();
+      try {
+        snapshot = await invoke<ManagerSnapshot>("delete_quota_source", { id });
+      } catch (err) {
+        quotaSourceError = String(err);
+      } finally {
+        quotaSourceBusy = false;
+        render();
+      }
+    });
+  });
+  document.querySelector<HTMLInputElement>("#modal-persistent-notification-checkbox")?.addEventListener("change", async (ev) => {
+    const enabled = (ev.currentTarget as HTMLInputElement).checked;
+    try {
+      await invoke("set_persistent_notification", { enabled });
+      if (snapshot) {
+        snapshot.settings.persistentNotificationEnabled = enabled;
+        snapshot.notice = enabled
+          ? t("常驻通知已开启，锁屏可见额度摘要")
+          : t("常驻通知已关闭");
+        render();
+      }
+    } catch (err) {
+      if (snapshot) {
+        snapshot.notice = String(err);
+        render();
+      }
+    }
+  });
+
   document.querySelector("#open-custom-provider-btn")?.addEventListener("click", () => {
     void openCustomProviderModal();
   });

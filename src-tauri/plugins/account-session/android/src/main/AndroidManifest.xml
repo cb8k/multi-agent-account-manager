@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -63,5 +64,43 @@
                 <data android:scheme="cuedev" />
             </intent-filter>
         </activity>
+
+        <!-- Cekindo Lab 桌面/锁屏组件组（Y8K）：随插件 AAR 进包，gen/android 生成时保留 -->
+        <receiver
+            android:name="com.ldjx.accountmanager.QuotaOverviewWidgetProvider"
+            android:exported="true"
+            android:label="Cekindo Lab · 额度总览">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/cekindo_widget_quota_info" />
+        </receiver>
+        <receiver
+            android:name="com.ldjx.accountmanager.GroupTaskWidgetProvider"
+            android:exported="true"
+            android:label="Cekindo Lab · 群任务进度">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/cekindo_widget_task_info" />
+        </receiver>
+        <receiver
+            android:name="com.ldjx.accountmanager.MemberStatusWidgetProvider"
+            android:exported="true"
+            android:label="Cekindo Lab · 成员状态">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/cekindo_widget_members_info" />
+        </receiver>
+        <receiver
+            android:name="com.ldjx.accountmanager.CodingPlanWidgetProvider"
+            android:exported="true"
+            android:label="Cekindo Lab · Coding Plan 额度">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/cekindo_widget_coding_plan_info" />
+        </receiver>
     </application>
 </manifest>

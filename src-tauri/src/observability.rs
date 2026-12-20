@@ -779,6 +779,20 @@ paths /Users/ldjx/Library/Application Support /home/bob/data C:\\Users\\Administ
   }
 
   #[test]
+  fn sanitize_redacts_quota_source_api_keys() {
+    // Cekindo Lab 额度源 key：Bearer 型、智谱裸 key、sk-kimi、JSON 字段都不能进诊断日志。
+    let raw = "Authorization: Bearer sk-opencode-1234567890abcdef\n\
+Authorization: zhipuKeyId123.zhipuSecret456\n\
+kimi key sk-kimi-abcdef1234567890 payload {\"apiKey\":\"minimax-token-1234567890\"} api_key=deepseek-1234567890";
+    let clean = sanitize_diagnostic_text(raw);
+    assert!(!clean.contains("sk-opencode-1234567890abcdef"));
+    assert!(!clean.contains("zhipuKeyId123.zhipuSecret456"));
+    assert!(!clean.contains("sk-kimi-abcdef1234567890"));
+    assert!(!clean.contains("minimax-token-1234567890"));
+    assert!(!clean.contains("deepseek-1234567890"));
+  }
+
+  #[test]
   fn ring_buffer_and_telemetry_aggregation_work() {
     let dir = std::env::temp_dir().join(format!("maam-obs-test-{}", Uuid::new_v4().simple()));
     let st = ObservabilityState {

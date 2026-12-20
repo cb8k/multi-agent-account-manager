@@ -8,7 +8,7 @@ use std::sync::Mutex;
 const SCHEMA: i64 = 1;
 const TABLES: &[&str] = &[
   "state", "accounts", "groups", "group_members", "conversations", "topics", "proxy_pools",
-  "proxy_nodes", "external_agents", "custom_providers", "prompt_templates", "notes",
+  "proxy_nodes", "external_agents", "custom_providers", "prompt_templates", "notes", "quota_sources",
 ];
 const GROUP_WINDOW: usize = 120;
 const DIRECT_WINDOW: usize = 80;
@@ -196,6 +196,7 @@ impl Writer<'_> {
     self.put("state", "", "cloud_account", 2, &store.cloud_account)?;
     self.collection("accounts", "", &store.accounts, |account| account_id(&account.provider_id, &account.uuid))?;
     self.collection("external_agents", "", &store.external_agents, |agent| agent.id.clone())?;
+    self.collection("quota_sources", "", &store.quota_sources, |source| source.id.clone())?;
     self.collection("custom_providers", "", &store.custom_providers, |provider| provider.id.clone())?;
     self.collection("prompt_templates", "", &store.prompt_templates, |template| template.id.clone())?;
     self.collection("notes", "", &store.notes, |note| note.id.clone())?;
@@ -346,6 +347,7 @@ impl Reader<'_> {
       group_chats: reader.collection("groups", "")?,
       cue_direct_chats: reader.collection("conversations", "")?,
       external_agents: reader.collection("external_agents", "")?,
+      quota_sources: reader.collection("quota_sources", "")?,
       proxy_pools: reader.collection("proxy_pools", "")?,
       custom_providers: reader.collection("custom_providers", "")?,
       prompt_templates: reader.collection("prompt_templates", "")?,
@@ -502,7 +504,16 @@ impl Database {
         }
         (copy, index)
       }
-      SCHEMA => Reader::load(&transaction, false)?,
+      SCHEMA => {
+        // Cekindo Lab 额度源表：旧库没有此表，补建即可；不升 SCHEMA，旧版打开新库会忽略此表。
+        transaction.execute_batch(
+          "CREATE TABLE IF NOT EXISTS quota_sources (
+            owner TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL,
+            payload TEXT NOT NULL, PRIMARY KEY(owner, id)
+          ) WITHOUT ROWID;",
+        )?;
+        Reader::load(&transaction, false)?
+      }
       _ => return Err("数据库版本不兼容，请使用更新版本的Cekindo Lab".into()),
     };
     transaction.commit()?;
