@@ -879,6 +879,7 @@ pub async fn fetch_gateway_creds(
       .map(|s| format!("Muse VM 状态异常 ({s})，回退 WebView"))
       .or_else(|| last_lease_err.map(|e| format!("Muse lease-vm 失败: {e}")))
       .unwrap_or_else(|| "Muse VM 暂未分配，回退 WebView".to_string());
+    crate::observability::log_event("ERROR", "protocol.muse", &format!("lease failed: {msg}"));
     return ProtocolOutcome::FallbackWebView(msg);
   };
 
@@ -901,6 +902,7 @@ pub async fn fetch_gateway_creds(
     }
   }
   let Some(tok_resp) = tok_resp else {
+    crate::observability::log_event("ERROR", "protocol.muse", &format!("token failed: {tok_err}"));
     return ProtocolOutcome::FallbackWebView(format!("Muse 获取 token 失败: {tok_err}"));
   };
   let tok_status = tok_resp.status().as_u16();

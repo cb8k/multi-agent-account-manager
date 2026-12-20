@@ -16,6 +16,9 @@ const MAX_LOG_FILE_BYTES: u64 = 512 * 1024;
 const MAX_RING_LINES: usize = 600;
 const MAX_LINE_CHARS: usize = 600;
 const MAX_FEATURE_MAP_KEYS: usize = 128;
+/// Cekindo Lab 自建诊断接收端（新加坡服务器，复用同步域名）。
+/// submit_diagnostic_report_to_server 会拼 /v1/diagnostics/report。
+pub const CEKINDO_DIAG_RECEIVER_BASE: &str = "https://sync.43-134-92-120.sslip.io/diag";
 
 static TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(true);
 static STATE: OnceLock<ObservabilityState> = OnceLock::new();

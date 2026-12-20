@@ -10405,7 +10405,12 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <div class="setting-field-head">
           <span class="modal-desc">${tHtml("一键收集并上报脱敏日志")}</span>
         </div>
-        <div class="modal-hint" style="margin-bottom:6px;">${tHtml("遇到闪退、掉线或报错时可手动收集运行日志；已自动剥离 Cookie、Token、密钥、邮箱、手机号与本机用户名，决不会自动上传。")}</div>
+        <div class="modal-hint" style="margin-bottom:6px;">${tHtml("遇到闪退、掉线或报错时可手动收集运行日志；已自动剥离 Cookie、Token、密钥、邮箱、手机号与本机用户名。")}</div>
+        <label class="setting-row" for="modal-diag-upload-checkbox">
+          <span class="setting-label">${tHtml("诊断日志自动上传（默认关，开启后 7 天自动关闭）")}</span>
+          <input id="modal-diag-upload-checkbox" class="setting-checkbox" type="checkbox" ${state.settings.diagUploadEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
+        </label>
+        <div class="modal-hint" style="margin-bottom:6px;">${tHtml("开启后每 10 分钟把脱敏错误日志上传到自建服务器，方便定位问题；不含 Cookie、Token、密码与聊天全文，服务器 30 天自动删除。")}</div>
         <input id="modal-diag-summary-input" class="modal-input" maxlength="300" placeholder="${tHtml("补充遇到的问题简述（选填，例如：macOS 切号闪退 / 群聊报 TLS 错误）")}" value="${escapeHtml(modal.diagSummary)}" ${saving || modal.diagBusy ? "disabled" : ""} />
         <div class="preset-chips" style="margin-top:8px;">
           <button id="modal-diag-preview-btn" class="btn mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${modal.diagBusy ? tHtml("生成中...") : tHtml("预览脱敏日志")}</button>
@@ -25687,6 +25692,20 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector<HTMLInputElement>("#modal-diag-summary-input")?.addEventListener("input", (ev) => {
     if (modal.kind === "settings") {
       modal.diagSummary = (ev.currentTarget as HTMLInputElement).value;
+    }
+  });
+
+  document.querySelector<HTMLInputElement>("#modal-diag-upload-checkbox")?.addEventListener("change", async (ev) => {
+    const enabled = (ev.currentTarget as HTMLInputElement).checked;
+    try {
+      await invoke("set_diag_upload", { enabled });
+      if (snapshot) {
+        snapshot.settings.diagUploadEnabled = enabled;
+        snapshot.notice = enabled ? t("诊断日志自动上传已开启，7 天后自动关闭") : t("诊断日志自动上传已关闭");
+        render();
+      }
+    } catch (err) {
+      if (snapshot) { snapshot.notice = String(err); render(); }
     }
   });
 

@@ -1651,6 +1651,19 @@ async fn submit_diagnostic_report(
 }
 
 #[tauri::command]
+async fn set_diag_upload(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  enabled: bool,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可修改诊断日志开关".to_string());
+  }
+  let (enabled, expires_at_ms) = mgr.set_diag_upload(enabled).await?;
+  Ok(serde_json::json!({ "enabled": enabled, "expiresAtMs": expires_at_ms }))
+}
+
+#[tauri::command]
 async fn update_app_settings(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -4087,6 +4100,7 @@ pub fn run() {
       build_diagnostic_preview,
       export_diagnostic_bundle,
       submit_diagnostic_report,
+      set_diag_upload,
     ])
     .build(tauri::generate_context!())
     .expect("error while building tauri application")

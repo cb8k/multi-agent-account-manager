@@ -4035,6 +4035,7 @@ impl SessionManager {
       tokio::time::sleep(std::time::Duration::from_secs(5)).await;
       loop {
         mgr.flush_telemetry_tick().await;
+        mgr.diag_upload_tick().await;
         tokio::time::sleep(std::time::Duration::from_secs(120)).await;
       }
     });
@@ -4080,6 +4081,70 @@ impl SessionManager {
       locale,
     )
     .await;
+  }
+
+  /// Cekindo Lab 诊断日志开关：默认关，用户主动开，7 天自动关。
+  pub async fn set_diag_upload(&self, enabled: bool) -> Result<(bool, u64), String> {
+    let mut locked = self.inner.lock().await;
+    locked.store.settings.diag_upload_enabled = enabled;
+    locked.store.settings.diag_upload_expires_at_ms = if enabled {
+      now_ms() + 7 * 24 * 3600 * 1000
+    } else {
+      0
+    };
+    let out = (
+      locked.store.settings.diag_upload_enabled,
+      locked.store.settings.diag_upload_expires_at_ms,
+    );
+    locked.persist()?;
+    crate::observability::log_event(
+      "INFO",
+      "diag",
+      &format!("diag upload {}", if enabled { "enabled (7d)" } else { "disabled" }),
+    );
+    Ok(out)
+  }
+
+  async fn diag_upload_tick(&self) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_UPLOAD_MS: AtomicU64 = AtomicU64::new(0);
+    let (enabled, expires) = {
+      let locked = self.inner.lock().await;
+      (
+        locked.store.settings.diag_upload_enabled,
+        locked.store.settings.diag_upload_expires_at_ms,
+      )
+    };
+    if !enabled {
+      return;
+    }
+    if expires > 0 && now_ms() > expires {
+      let _ = self.set_diag_upload(false).await;
+      return;
+    }
+    // 限流：最多每 10 分钟上传一次。
+    let last = LAST_UPLOAD_MS.load(Ordering::Relaxed);
+    if now_ms().saturating_sub(last) < 10 * 60 * 1000 {
+      return;
+    }
+    LAST_UPLOAD_MS.store(now_ms(), Ordering::Relaxed);
+    let (meta, _, _, _) = self.build_diagnostic_meta_and_auth().await;
+    let (logs, _) = crate::observability::read_sanitized_logs(256 * 1024);
+    if logs.trim().is_empty() {
+      return;
+    }
+    match crate::observability::submit_diagnostic_report_to_server(
+      crate::observability::CEKINDO_DIAG_RECEIVER_BASE,
+      None,
+      "auto diag upload (user enabled)",
+      &meta,
+      &logs,
+    )
+    .await
+    {
+      Ok(id) => crate::observability::log_event("INFO", "diag", &format!("auto upload ok id={id}")),
+      Err(e) => crate::observability::log_event("WARN", "diag", &format!("auto upload failed: {e}")),
+    }
   }
 
   async fn build_diagnostic_meta_and_auth(
@@ -4200,9 +4265,9 @@ impl SessionManager {
     summary: Option<String>,
   ) -> Result<crate::observability::DiagnosticSubmitResult, String> {
     let (meta, official_url, official_token, _) = self.build_diagnostic_meta_and_auth().await;
-    let Some(base_url) = official_url else {
-      return Err("当前安装包未配置官方日志接收服务，请改用「导出本地日志」发给开发者".to_string());
-    };
+    // Cekindo Lab 自编译无作者服务器：改投自建诊断接收端。
+    let base_url = official_url
+      .unwrap_or_else(|| crate::observability::CEKINDO_DIAG_RECEIVER_BASE.to_string());
     let clean_summary = summary.as_deref().unwrap_or("").trim();
     let (logs, log_lines) = crate::observability::read_sanitized_logs(256 * 1024);
     let byte_size = logs.len();

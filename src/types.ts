@@ -319,6 +319,8 @@ export interface AppSettings {
   minimizeToTray: boolean;
   preventSleep?: boolean;
   telemetryEnabled?: boolean;
+  diagUploadEnabled?: boolean;
+  diagUploadExpiresAtMs?: number;
   globalShortcut: string;
   autoApprove: boolean;
   isolateSameProxyKeepAlive: boolean;

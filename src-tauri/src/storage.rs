@@ -743,6 +743,11 @@ pub struct AppSettings {
   pub prevent_sleep: bool,
   #[serde(default)]
   pub telemetry_enabled: bool,
+  /// Cekindo Lab 诊断日志自动上传：默认关，用户主动开，7 天自动关。
+  #[serde(default)]
+  pub diag_upload_enabled: bool,
+  #[serde(default)]
+  pub diag_upload_expires_at_ms: u64,
   #[serde(default = "default_global_shortcut")]
   pub global_shortcut: String,
   #[serde(default = "default_ui_zoom_percent")]
@@ -811,6 +816,8 @@ impl Default for AppSettings {
       minimize_to_tray: true,
       prevent_sleep: false,
       telemetry_enabled: false,
+      diag_upload_enabled: false,
+      diag_upload_expires_at_ms: 0,
       global_shortcut: default_global_shortcut(),
       ui_zoom_percent: default_ui_zoom_percent(),
       download_directory: None,
