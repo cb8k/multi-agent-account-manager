@@ -791,9 +791,14 @@ pub async fn fetch_gateway_creds(
         Err(e) => {
           consecutive_net_errs += 1;
           last_lease_err = Some(e);
-          if consecutive_net_errs >= 3 {
+          // Cekindo Lab: VPN DNS hiccups (No address associated with hostname)
+          // often last several seconds; 3 fast failures used to abort the
+          // whole 50s lease loop. Back off and keep trying until deadline.
+          if consecutive_net_errs >= 10 {
             break 'wake_loop;
           }
+          let backoff_ms = (600u64 << consecutive_net_errs.min(3)).min(4800);
+          tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
           continue;
         }
       };
@@ -850,18 +855,24 @@ pub async fn fetch_gateway_creds(
 
   let token_url = format!("{MUSE_ORIGIN}/api/hatch/token");
   let token_body = serde_json::json!({ "vmAddress": gateway_url, "vmName": vm_name });
-  let tok_resp = match post_muse_json_with_retry(
-    client,
-    proxy_url,
-    &token_url,
-    cookie_header,
-    &token_body,
-    30,
-  )
-  .await
-  {
-    Ok(r) => r,
-    Err(e) => return ProtocolOutcome::FallbackWebView(format!("Muse 获取 token 失败: {e}")),
+  // Cekindo Lab: token fetch was single-shot; retry transient DNS/abort
+  // errors with backoff (pre-send, safe to repeat).
+  let mut tok_resp = None;
+  let mut tok_err = String::new();
+  for attempt in 0..4usize {
+    if attempt > 0 {
+      tokio::time::sleep(Duration::from_millis(800u64 << attempt.min(2))).await;
+    }
+    match post_muse_json_with_retry(client, proxy_url, &token_url, cookie_header, &token_body, 30).await {
+      Ok(r) => {
+        tok_resp = Some(r);
+        break;
+      }
+      Err(e) => tok_err = e,
+    }
+  }
+  let Some(tok_resp) = tok_resp else {
+    return ProtocolOutcome::FallbackWebView(format!("Muse 获取 token 失败: {tok_err}"));
   };
   let Ok(tok_json) = tok_resp.json::<Value>().await else {
     return ProtocolOutcome::FallbackWebView("Muse token JSON 无效".to_string());

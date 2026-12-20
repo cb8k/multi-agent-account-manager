@@ -3676,7 +3676,7 @@ impl SessionManager {
           let prompt = &raw_user_content;
         async move {
           if idx > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis((idx as u64) * 150)).await;
+            tokio::time::sleep(std::time::Duration::from_millis((idx as u64) * 1200)).await;
           }
           manager
             .run_group_member_turn_with_failover(
