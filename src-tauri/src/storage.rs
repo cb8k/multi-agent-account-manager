@@ -3554,6 +3554,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
       prompt_templates,
       notes,
       cloud_account: CloudAccountSession::default(),
+      quota_sources: Vec::new(),
       settings,
     },
     dirty,
