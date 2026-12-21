@@ -17216,8 +17216,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     return Array.from(counts.entries()).map(([k, v]) => `${k}×${v}`).join(" · ");
   })();
   const deckBusy = memberEntries.filter((m) => m.isBusy).length;
-  const deckDone = memberEntries.length - deckBusy;
-  const deckPct = memberEntries.length ? Math.round((deckDone / memberEntries.length) * 100) : 100;
+  const deckPct = memberEntries.length ? Math.round((deckBusy / memberEntries.length) * 100) : 0;
   const deckMembersHtml = memberEntries.map((m) => {
     const last = [...activeGroup.messages].reverse().find(
       (msg) => msg.sender && sameAccountKey(msg.sender, m.key) && msg.content?.trim()
@@ -17241,7 +17240,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     <div class="group-command-deck">
       <div class="deck-head">
         <span class="deck-title">${tHtml("指挥台")}</span>
-        <span class="deck-progress-label">${deckBusy > 0 ? tHtml("群任务 {0}/{1} 已交", String(deckDone), String(memberEntries.length)) : tHtml("待派活")}</span>
+        <span class="deck-progress-label">${deckBusy > 0 ? tHtml("{0}/{1} 工作中", String(deckBusy), String(memberEntries.length)) : tHtml("待派活")}</span>
         <span class="deck-progress"><span class="deck-progress-fill" style="width:${deckPct}%"></span></span>
       </div>
       <div class="deck-members">${deckMembersHtml}</div>

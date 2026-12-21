@@ -16620,3 +16620,59 @@ body.wx-split-dragging {
   font-size: 12px; line-height: 16px; color: #999 !important; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis;
 }
+
+/* ===== 锤子风精修 v2.1（自评修正：误伤恢复/对比度/对齐/密度） ===== */
+/* 对比度：#999 在浅底仅约 2.8:1，次级文字统一 #767676（白底 4.5:1） */
+.wx-desktop { --wx-text-muted: #767676; }
+.wx-desktop .wx-group-count-txt, .wx-desktop .deck-composition,
+.wx-desktop .deck-member-status { color: #767676 !important; }
+.wx-desktop .wx-chat-preview, .wx-desktop .wx-chat-sub, .wx-desktop .wx-chat-time,
+.wx-desktop .wx-contact-meta, .wx-desktop .wx-contact-sub, .wx-desktop .wx-note-meta,
+.wx-desktop .wx-note-preview, .wx-desktop .wx-pool-meta, .wx-desktop .wx-pools-sub,
+.wx-desktop .wx-task-card-meta, .wx-desktop .wx-text-sub { color: #767676 !important; }
+/* 全域覆盖误伤恢复：弹窗遮罩要有压暗层，否则弹窗与背景糊成一片 */
+.wx-desktop .inline-modal { background: rgba(51, 51, 51, 0.32) !important; }
+.wx-desktop > .wx-top-toast {
+  background: #fff !important; border: 1px solid #d9d9d9; color: #333 !important;
+  box-shadow: inset 0 1px 0 #fff, 0 4px 16px rgba(0,0,0,.14) !important;
+}
+/* 未读徽标：红底白字不能被全域深字覆盖 */
+.wx-desktop .wx-unread-badge, .wx-desktop .wx-badge-dot {
+  background: #d64545 !important; color: #fff !important; border-color: #f7f7f7;
+}
+/* 代码块：浅灰拟物面，与气泡区分，复制钮小尺寸不吃全局按钮高 */
+.wx-desktop .md-code-block {
+  background: #f7f7f7 !important; border: 1px solid #e2e2e2; border-radius: 8px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.06) !important;
+}
+.wx-desktop .md-code-head { background: linear-gradient(180deg, #fff, #ececec) !important; border-bottom: 1px solid #e2e2e2; }
+.wx-desktop .md-copy-code-btn { min-height: 24px; padding: 0 8px; font-size: 11px; border-radius: 4px; }
+.wx-desktop .md-inline-code { background: #f0f0f0 !important; border: 1px solid #e2e2e2; border-radius: 4px; padding: 0 4px; }
+.wx-desktop .md-table th { background: #f2f2f2 !important; }
+.wx-desktop .md-table th, .wx-desktop .md-table td { border-color: #e2e2e2; }
+/* 表单控件：勾选/单选/滑杆不吃文本框内边距与内阴影 */
+.wx-desktop input[type="checkbox"], .wx-desktop input[type="radio"] {
+  padding: 0; box-shadow: none !important; accent-color: #5985eb;
+  width: 16px; height: 16px; vertical-align: -3px;
+}
+.wx-desktop input[type="range"] { padding: 0; box-shadow: none !important; accent-color: #5985eb; border: none; }
+.wx-desktop input::placeholder, .wx-desktop textarea::placeholder { color: #767676; }
+/* 按钮状态：禁用可辨、键盘焦点可见、按下有拟物凹陷 */
+.wx-desktop .btn:disabled, .wx-desktop button:disabled { opacity: 0.45; cursor: not-allowed; }
+.wx-desktop .btn:focus-visible, .wx-desktop button:focus-visible, .wx-desktop a:focus-visible {
+  outline: 2px solid rgba(89,133,235,.55); outline-offset: 1px;
+}
+.wx-desktop .btn:active:not(:disabled), .wx-desktop button:active:not(:disabled) {
+  background: linear-gradient(180deg, #e2e2e2, #f2f2f2) !important;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.14) !important;
+}
+.wx-desktop ::selection { background: #d9e6fd; }
+.wx-desktop ::-webkit-scrollbar-thumb:hover { background: #a8a8a8; }
+/* 气泡边距：容器已有 16 内边距，气泡不再叠加左右 16（原双倍 32 与输入框不对齐） */
+.wx-desktop .group-bubble { margin: 0 0 16px; }
+/* 指挥台密度：9 人两行不抢消息区；warn 状态有色；忙碌状态文字点蓝 */
+.wx-desktop .deck-members { grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); }
+.wx-desktop .deck-member { min-height: 40px; padding: 4px 8px; border-radius: 8px; }
+.wx-desktop .deck-member.warn { border-color: #e0a83c; box-shadow: 0 0 0 1px #e0a83c !important; }
+.wx-desktop .deck-member.busy .deck-member-status { color: #4a76d6 !important; font-weight: 700; }
+.wx-desktop .deck-member.warn .deck-member-status { color: #9a6b14 !important; font-weight: 700; }
