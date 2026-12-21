@@ -16676,3 +16676,101 @@ body.wx-split-dragging {
 .wx-desktop .deck-member.warn { border-color: #e0a83c; box-shadow: 0 0 0 1px #e0a83c !important; }
 .wx-desktop .deck-member.busy .deck-member-status { color: #4a76d6 !important; font-weight: 700; }
 .wx-desktop .deck-member.warn .deck-member-status { color: #9a6b14 !important; font-weight: 700; }
+
+/* ===== 锤子风文字排版 v2.2（Otto 实机：文字不对齐/文字框不和谐） =====
+   根因：原字号大量 13.5/11.5/10.5 小数 + 行高多为 normal 默认，
+   各行基线漂移；文本框内边距各处不一。
+   体系：整数三档字号 14/12/11，行高只用 22/20/16（4 的倍数邻域），
+   框内边距统一 8/12，按钮/输入文字行高=框高-边距，天然居中。 */
+.wx-desktop { font-size: 13px; line-height: 20px; letter-spacing: 0; }
+.wx-desktop h1 { font-size: 17px; line-height: 24px; font-weight: 700; }
+.wx-desktop h2 { font-size: 15px; line-height: 22px; font-weight: 700; }
+.wx-desktop h3, .wx-desktop h4 { font-size: 14px; line-height: 20px; font-weight: 700; }
+.wx-desktop p, .wx-desktop label { font-size: 13px; line-height: 20px; }
+.wx-desktop small { font-size: 12px; line-height: 16px; }
+
+/* 列表行：头像40 = 标题20 + 间距4 + 预览16，上下边距12，整行64严丝合缝 */
+.wx-desktop .wx-chat-row, .wx-desktop .wx-contact-row {
+  min-height: 64px; padding: 12px 16px; gap: 12px; align-items: center;
+}
+.wx-desktop .wx-chat-body, .wx-desktop .wx-contact-meta { gap: 4px; }
+.wx-desktop .wx-chat-top, .wx-desktop .wx-contact-name-row {
+  align-items: baseline; gap: 8px; min-height: 20px;
+}
+.wx-desktop .wx-chat-name, .wx-desktop .wx-contact-name {
+  font-size: 14px; line-height: 20px; font-weight: 600;
+}
+.wx-desktop .wx-chat-time { font-size: 11px; line-height: 20px; }
+.wx-desktop .wx-chat-sub { min-height: 16px; align-items: center; }
+.wx-desktop .wx-chat-preview, .wx-desktop .wx-contact-sub {
+  font-size: 12px; line-height: 16px;
+}
+.wx-desktop .wx-brand-tag { font-size: 11px; line-height: 16px; padding: 0 6px; align-self: center; }
+.wx-desktop .wx-chat-avatar, .wx-desktop .wx-contact-avatar {
+  width: 40px; height: 40px; flex: 0 0 40px; font-size: 15px; line-height: 40px;
+}
+
+/* 气泡：14/22 正文，框边距上下10左右14（光学：横向比纵向多4才不挤） */
+.wx-desktop .group-bubble {
+  font-size: 14px; line-height: 22px; padding: 10px 14px; margin: 0 0 12px;
+}
+.wx-desktop .group-msg-text { line-height: 22px; }
+.wx-desktop .group-msg-targets { font-size: 12px; line-height: 16px; margin-bottom: 4px; }
+.wx-desktop .md-p { margin: 0 0 8px; }
+.wx-desktop .md-h { margin: 16px 0 8px; line-height: 22px; }
+.wx-desktop .md-h1 { font-size: 17px; line-height: 24px; }
+.wx-desktop .md-h2 { font-size: 15px; }
+.wx-desktop .md-h3, .wx-desktop .md-h4, .wx-desktop .md-h5, .wx-desktop .md-h6 { font-size: 14px; }
+.wx-desktop .md-list { margin: 4px 0 8px; padding-left: 24px; }
+.wx-desktop .md-list li { margin: 0 0 4px; line-height: 22px; }
+.wx-desktop .md-quote { margin: 8px 0; padding: 8px 12px; line-height: 22px; }
+.wx-desktop .md-pre { font-size: 12px; line-height: 18px; padding: 12px; }
+.wx-desktop .md-code-head { font-size: 12px; line-height: 16px; padding: 6px 12px; }
+.wx-desktop .md-inline-code { font-size: 12px; padding: 1px 6px; }
+
+/* 输入区：框高40 = 文字20 + 上下各10（含边框），单行垂直居中 */
+.wx-desktop .composer-input-box { min-height: 40px; border-radius: 8px; }
+.wx-desktop .composer-input-box .group-chat-input, .wx-desktop .group-chat-input {
+  font-size: 14px; line-height: 20px; padding: 9px 12px; min-height: 40px;
+}
+.wx-desktop .group-composer, .wx-desktop .cue-direct-composer { padding: 12px 16px; gap: 8px; }
+.wx-desktop .group-input-row { align-items: flex-end; gap: 8px; }
+.wx-desktop .group-target-chip {
+  height: 24px; padding: 0 12px; font-size: 12px; line-height: 22px;
+  display: inline-flex; align-items: center;
+}
+.wx-desktop .group-composer-hint { font-size: 12px; line-height: 16px; }
+
+/* 通用文本框：高32，文字20居中，内边距左右10统一 */
+.wx-desktop input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.wx-desktop select {
+  height: 32px; font-size: 13px; line-height: 20px; padding: 5px 10px;
+}
+.wx-desktop textarea { font-size: 13px; line-height: 20px; padding: 8px 10px; }
+
+/* 按钮：inline-flex 双向居中，行高20，高32/40两档 */
+.wx-desktop .btn, .wx-desktop button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  font-size: 13px; line-height: 20px; padding: 5px 14px; min-height: 32px;
+  text-align: center; white-space: nowrap;
+}
+.wx-desktop .group-send-btn { min-height: 40px; padding: 9px 20px; font-size: 14px; }
+
+/* 标题栏/指挥台文字基线 */
+.wx-desktop .group-chat-header, .wx-desktop .cue-direct-header {
+  min-height: 52px; padding: 8px 16px; align-items: center;
+}
+.wx-desktop .group-chat-title, .wx-desktop .cue-direct-name { font-size: 15px; line-height: 22px; }
+.wx-desktop .wx-group-count-txt, .wx-desktop .deck-composition { font-size: 12px; line-height: 16px; }
+.wx-desktop .deck-member-name { font-size: 13px; line-height: 18px; }
+.wx-desktop .deck-member-status { font-size: 12px; line-height: 16px; }
+.wx-desktop .deck-progress-label { line-height: 20px; }
+
+/* 导航/设置行文字居中对齐 */
+.wx-desktop .wx-rail-btn, .wx-desktop .wx-rail-util-btn {
+  font-size: 11px; line-height: 16px; text-align: center;
+}
+.wx-desktop .settings-nav-item, .wx-desktop .settings-tab-btn {
+  font-size: 13px; line-height: 20px; padding: 6px 12px;
+  display: flex; align-items: center; gap: 8px;
+}
