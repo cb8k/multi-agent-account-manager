@@ -17209,6 +17209,43 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
       return `<button class="im-group-badge-btn" data-open-im-settings="1" type="button" title="${escapeHtml(ch.name)}">${escapeHtml(lbl)}</button>`;
     })
     .join("");
+  // Cekindo Lab 指挥台：成员构成 + 模型徽标 + 状态一句话 + 派活进度（桌面群聊专用，与私聊区分）
+  const deckComposition = (() => {
+    const counts = new Map<string, number>();
+    for (const m of memberEntries) counts.set(m.providerShort, (counts.get(m.providerShort) ?? 0) + 1);
+    return Array.from(counts.entries()).map(([k, v]) => `${k}×${v}`).join(" · ");
+  })();
+  const deckBusy = memberEntries.filter((m) => m.isBusy).length;
+  const deckDone = memberEntries.length - deckBusy;
+  const deckPct = memberEntries.length ? Math.round((deckDone / memberEntries.length) * 100) : 100;
+  const deckMembersHtml = memberEntries.map((m) => {
+    const last = [...activeGroup.messages].reverse().find(
+      (msg) => msg.sender && sameAccountKey(msg.sender, m.key) && msg.content?.trim()
+    );
+    const statusLine = m.isNeedsAuth
+      ? t("待验证")
+      : m.loggedOut
+        ? t("已登出")
+        : m.isBusy
+          ? t("工作中…")
+          : last
+            ? last.content.trim().split("\n")[0].slice(0, 42)
+            : t("待派活");
+    const stateCls = m.isBusy ? "busy" : m.isNeedsAuth ? "warn" : m.loggedOut ? "offline" : "idle";
+    return `<div class="deck-member ${stateCls}" title="${escapeHtml(m.alias)} · ${escapeHtml(m.providerShort)}">
+      <span class="deck-badge">${escapeHtml(m.providerShort)}</span>
+      <span class="deck-member-main"><span class="deck-member-name">${escapeHtml(m.alias)}</span><span class="deck-member-status">${escapeHtml(statusLine)}</span></span>
+    </div>`;
+  }).join("");
+  const desktopDeckHtml = `
+    <div class="group-command-deck">
+      <div class="deck-head">
+        <span class="deck-title">${tHtml("指挥台")}</span>
+        <span class="deck-progress-label">${deckBusy > 0 ? tHtml("群任务 {0}/{1} 已交", String(deckDone), String(memberEntries.length)) : tHtml("待派活")}</span>
+        <span class="deck-progress"><span class="deck-progress-fill" style="width:${deckPct}%"></span></span>
+      </div>
+      <div class="deck-members">${deckMembersHtml}</div>
+    </div>`;
   const desktopHeaderHtml = `
     <div class="group-chat-header wx-group-header" data-wx-drag="1">
       <div class="group-header-main" data-wx-drag="1">
@@ -17216,6 +17253,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           ${renderDesktopPaneToggleGroup()}
           <h2 class="group-chat-title">${escapeHtml(activeGroup.name)}</h2>
           <span class="wx-group-count-txt">(${activeGroup.members.length})</span>
+          <span class="deck-composition">${escapeHtml(deckComposition)}</span>
           ${desktopImBadgesHtml}
         </div>
       </div>
@@ -17224,7 +17262,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
         <button id="group-knowledge-btn" class="wx-hdr-btn ${knowledgeCount > 0 ? "active" : ""}" type="button" title="${tHtml("共享上下文与技能")}">${tHtml("知识库{0}", knowledgeCount > 0 ? ` (${knowledgeCount})` : "")}</button>
       </div>
     </div>
-  `;
+  ` + desktopDeckHtml;
 
   const commanderMember =
     (activeGroup.commander &&
