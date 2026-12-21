@@ -16424,118 +16424,89 @@ body.wx-split-dragging {
   color: #ff6ec7;
 }
 
-/* ===== Cekindo Lab Mac OS 3.2 黑白主题（桌面端专用，移动端不动） =====
-   严格 8px 网格：边距/间距 8 的倍数，线条落像素网格，左右对称。
-   群聊指挥台在此风格上增加：模型徽标、状态一句话、棋盘抖动进度条。 */
+/* ===== Cekindo Lab Mac OS 3.2 黑白主题 v2（桌面端专用，移动端不动） =====
+   干净黑白：纯白底、黑边框、条纹只在标题栏、无抖动纹理铺底。
+   v1 花屏根因：点纹底+条纹头+反白行/气泡叠加，且大量组件自带深色底
+   未被变量覆盖，黑字压深底不可读。v2 强制桌面端全域白底黑字。 */
 .desktop-shell.wx-desktop,
 :root[data-theme="dark"] .desktop-shell.wx-desktop {
-  --wx-rail-bg: #ffffff;
-  --wx-rail-icon: #000000;
-  --wx-rail-hover: #ffffff;
-  --wx-rail-hover-text: #000000;
-  --wx-rail-active: #000000;
-  --wx-rail-divider: #000000;
-  --wx-list-bg: #ffffff;
-  --wx-list-hover: #ffffff;
-  --wx-list-active: #000000;
-  --wx-stage-bg: #ffffff;
-  --wx-header-bg: #ffffff;
-  --wx-drawer-bg: #ffffff;
-  --wx-composer-bg: #ffffff;
-  --wx-card-bg: #ffffff;
-  --wx-input-bg: #ffffff;
-  --wx-border: #000000;
-  --wx-bubble-user: #000000;
-  --wx-bubble-user-text: #ffffff;
-  --wx-bubble-ai: #ffffff;
-  --wx-accent: #000000;
-  --wx-accent-hover: #000000;
-  --wx-text: #000000;
-  --wx-text-sub: #000000;
-  --wx-text-muted: #000000;
-  font-family: "Chicago", "Geneva", "PingFang SC", "Microsoft YaHei", sans-serif;
-  /* 降噪：桌面底不用高密度棋盘（实机花屏），改 16px 稀疏浅点纹理 */
-  background: radial-gradient(circle, #c8c8c8 1px, #ffffff 1.5px) 0 0 / 16px 16px;
+  --wx-rail-bg: #fff; --wx-rail-icon: #000; --wx-rail-hover: #eee;
+  --wx-rail-hover-text: #000; --wx-rail-active: #ddd; --wx-rail-divider: #000;
+  --wx-list-bg: #fff; --wx-list-hover: #f2f2f2; --wx-list-active: #e8e8e8;
+  --wx-stage-bg: #fff; --wx-header-bg: #fff; --wx-drawer-bg: #fff;
+  --wx-composer-bg: #fff; --wx-card-bg: #fff; --wx-input-bg: #fff;
+  --wx-border: #000; --wx-bubble-user: #fff; --wx-bubble-user-text: #000;
+  --wx-bubble-ai: #fff; --wx-accent: #000; --wx-accent-hover: #333;
+  --wx-text: #000; --wx-text-sub: #333; --wx-text-muted: #555;
+  font-family: "Geneva", "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: #fff; color: #000;
 }
-.desktop-shell.wx-desktop *,
-.desktop-shell.wx-desktop *::before,
-.desktop-shell.wx-desktop *::after {
-  border-radius: 0 !important;
-  box-shadow: none !important;
-  text-shadow: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+/* 全域白底黑字：清掉组件自带深色底/渐变/玻璃，保可读性 */
+.wx-desktop div, .wx-desktop section, .wx-desktop aside, .wx-desktop header,
+.wx-desktop footer, .wx-desktop main, .wx-desktop li, .wx-desktop article {
+  background-color: #fff !important; background-image: none !important;
+  color: #000 !important; box-shadow: none !important;
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
 }
+.wx-desktop span, .wx-desktop p, .wx-desktop h1, .wx-desktop h2,
+.wx-desktop h3, .wx-desktop h4, .wx-desktop label, .wx-desktop small,
+.wx-desktop strong, .wx-desktop em, .wx-desktop td, .wx-desktop th {
+  color: #000 !important; text-shadow: none !important;
+}
+.wx-desktop a { color: #000 !important; text-decoration: underline; }
 .wx-desktop .wx-rail { border-right: 2px solid #000; padding: 8px; gap: 8px; }
-.wx-desktop .wx-rail-btn,
-.wx-desktop .wx-rail-util-btn { border: 1px solid transparent; padding: 8px 0; }
-.wx-desktop .wx-rail-btn:hover,
-.wx-desktop .wx-rail-util-btn:hover { border-color: #000; }
-.wx-desktop .wx-rail-btn.active,
-.wx-desktop .wx-rail-util-btn.active { background: #000; color: #fff; }
-.wx-desktop .wx-rail-btn.active svg,
-.wx-desktop .wx-rail-util-btn.active svg { color: #fff; stroke: #fff; }
-.wx-desktop .wx-list-pane,
-.wx-desktop .wx-contact-pane { border-right: 2px solid #000; background: #fff; }
-.wx-desktop .wx-contact-row,
-.wx-desktop .wx-chat-row { min-height: 64px; padding: 8px 16px; border-bottom: 1px solid #000; }
-.wx-desktop .wx-contact-row:hover,
-.wx-desktop .wx-chat-row:hover { outline: 1px solid #000; outline-offset: -1px; }
-.wx-desktop .wx-contact-row.active,
-.wx-desktop .wx-chat-row.active { background: #000; color: #fff; }
-.wx-desktop .wx-contact-row.active *,
-.wx-desktop .wx-chat-row.active * { color: #fff !important; }
-.wx-desktop .group-chat-stage,
-.wx-desktop .right-placeholder,
-.wx-desktop .cue-direct-stage { background: #fff; }
-.wx-desktop .group-chat-header,
-.wx-desktop .cue-direct-header {
-  background: repeating-linear-gradient(to bottom, #000 0 1px, #fff 1px 8px); /* 条纹降密度 8px 周期 */
-  border-bottom: 2px solid #000;
-  padding: 8px 16px;
-  min-height: 48px;
+.wx-desktop .wx-rail-btn, .wx-desktop .wx-rail-util-btn {
+  border: 1px solid transparent; padding: 8px 0; background: #fff !important; color: #000 !important;
 }
-.wx-desktop .group-chat-title,
-.wx-desktop .cue-direct-name {
-  background: #fff; padding: 0 8px; font-weight: 700; letter-spacing: 0;
+.wx-desktop .wx-rail-btn:hover, .wx-desktop .wx-rail-util-btn:hover { border-color: #000; }
+.wx-desktop .wx-rail-btn.active, .wx-desktop .wx-rail-util-btn.active {
+  background: #000 !important; color: #fff !important;
 }
-.wx-desktop .wx-group-count-txt,
-.wx-desktop .deck-composition {
-  background: #fff; padding: 0 8px; font-size: 12px; font-weight: 700;
+.wx-desktop .wx-rail-btn.active *, .wx-desktop .wx-rail-util-btn.active * { color: #fff !important; }
+.wx-desktop .wx-list-pane, .wx-desktop .wx-contact-pane { border-right: 2px solid #000; }
+.wx-desktop .wx-contact-row, .wx-desktop .wx-chat-row {
+  min-height: 64px; padding: 8px 16px; border-bottom: 1px solid #ccc;
+}
+.wx-desktop .wx-contact-row:hover, .wx-desktop .wx-chat-row:hover { background: #f2f2f2 !important; }
+.wx-desktop .wx-contact-row.active, .wx-desktop .wx-chat-row.active {
+  background: #000 !important; color: #fff !important;
+}
+.wx-desktop .wx-contact-row.active *, .wx-desktop .wx-chat-row.active * {
+  color: #fff !important; background: transparent !important;
+}
+/* 标题栏：3.2 条纹只在这里，标题白底牌 */
+.wx-desktop .group-chat-header, .wx-desktop .cue-direct-header {
+  background: repeating-linear-gradient(to bottom, #000 0 1px, #fff 1px 4px) !important;
+  border-bottom: 2px solid #000; padding: 8px 16px; min-height: 48px;
+}
+.wx-desktop .group-chat-title, .wx-desktop .cue-direct-name,
+.wx-desktop .wx-group-count-txt, .wx-desktop .deck-composition {
+  background: #fff !important; padding: 0 8px; font-weight: 700;
 }
 .wx-desktop .group-messages { padding: 16px; }
-.wx-desktop .group-bubble {
-  border: 2px solid #000; padding: 8px 16px; margin: 0 16px 16px;
+.wx-desktop .group-bubble { border: 1px solid #000; padding: 8px 16px; margin: 0 16px 16px; }
+.wx-desktop .group-bubble.user { border-width: 2px; }
+.wx-desktop .group-composer, .wx-desktop .cue-direct-composer {
+  border-top: 2px solid #000; padding: 8px 16px;
 }
-.wx-desktop .group-bubble.user { background: #000; color: #fff; }
-.wx-desktop .group-bubble.user * { color: #fff !important; }
-.wx-desktop .group-bubble.assistant { background: #fff; color: #000; }
-.wx-desktop .group-composer,
-.wx-desktop .cue-direct-composer {
-  border-top: 2px solid #000; background: #fff; padding: 8px 16px;
+.wx-desktop .btn, .wx-desktop button {
+  border: 1px solid #000; background: #fff !important; color: #000 !important;
 }
-.wx-desktop .btn,
-.wx-desktop button { border: 1px solid #000; background: #fff; color: #000; }
-.wx-desktop .btn.primary { border: 3px double #000; background: #fff; color: #000; font-weight: 700; }
-.wx-desktop .btn:hover,
-.wx-desktop button:hover { background: #000; color: #fff; }
-.wx-desktop input,
-.wx-desktop textarea,
-.wx-desktop select { border: 1px solid #000; background: #fff; color: #000; }
+.wx-desktop .btn.primary { border: 3px double #000; font-weight: 700; }
+.wx-desktop .btn:hover, .wx-desktop button:hover { background: #eee !important; }
+.wx-desktop input, .wx-desktop textarea, .wx-desktop select {
+  border: 1px solid #000; background: #fff !important; color: #000 !important;
+}
 .wx-desktop ::-webkit-scrollbar { width: 16px; height: 16px; }
-.wx-desktop ::-webkit-scrollbar-track {
-  background: #fff;
-  border-left: 1px solid #000;
-}
+.wx-desktop ::-webkit-scrollbar-track { background: #fff; border-left: 1px solid #000; }
 .wx-desktop ::-webkit-scrollbar-thumb { background: #fff; border: 1px solid #000; }
-
-/* 群聊指挥台（与私聊区分，多群聊标题栏带群名+成员构成） */
-.wx-desktop .group-command-deck {
-  border-bottom: 2px solid #000; background: #fff; padding: 8px 16px;
-}
-.wx-desktop .deck-head {
-  display: flex; align-items: center; gap: 16px; min-height: 24px;
-}
+/* 额度卡黑白化（原深紫渐变与主题冲突） */
+.wx-desktop .quota-source-card, .wx-desktop .quota-card { border: 1px solid #000; }
+.wx-desktop .quota-bar-track { background: #eee !important; border: 1px solid #000; }
+.wx-desktop .quota-bar-fill { background: #000 !important; background-image: none !important; }
+/* 群聊指挥台 */
+.wx-desktop .group-command-deck { border-bottom: 2px solid #000; padding: 8px 16px; }
+.wx-desktop .deck-head { display: flex; align-items: center; gap: 16px; min-height: 24px; }
 .wx-desktop .deck-title {
   border: 2px solid #000; padding: 0 8px; font-weight: 700; font-size: 12px; line-height: 20px;
 }
@@ -16544,10 +16515,7 @@ body.wx-split-dragging {
   flex: 1; height: 16px; border: 1px solid #000; position: relative; overflow: hidden;
 }
 .wx-desktop .deck-progress-fill {
-  display: block; height: 100%;
-  /* 抖动只留小面积进度条，格子放大到 8px 降闪烁 */
-  background: repeating-conic-gradient(#000 0% 25%, #fff 0% 50%) 0 0 / 8px 8px;
-  border-right: 2px solid #000;
+  display: block; height: 100%; background: #000 !important; border-right: 2px solid #000;
 }
 .wx-desktop .deck-members {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(192px, 1fr));
@@ -16555,16 +16523,15 @@ body.wx-split-dragging {
 }
 .wx-desktop .deck-member {
   display: flex; align-items: center; gap: 8px;
-  border: 1px solid #000; padding: 8px; min-height: 48px; background: #fff;
+  border: 1px solid #000; padding: 8px; min-height: 48px;
 }
 .wx-desktop .deck-member.busy { outline: 2px solid #000; outline-offset: -2px; }
 .wx-desktop .deck-member.offline { opacity: 0.45; }
 .wx-desktop .deck-badge {
   flex: 0 0 auto; border: 2px solid #000; padding: 0 4px;
-  font-size: 10px; font-weight: 700; line-height: 16px; letter-spacing: 0;
-  image-rendering: pixelated;
+  font-size: 10px; font-weight: 700; line-height: 16px;
 }
-.wx-desktop .deck-member-main { display: flex; flex-direction: column; min-width: 0; gap: 0; }
+.wx-desktop .deck-member-main { display: flex; flex-direction: column; min-width: 0; }
 .wx-desktop .deck-member-name { font-weight: 700; font-size: 13px; line-height: 16px; }
 .wx-desktop .deck-member-status {
   font-size: 12px; line-height: 16px; white-space: nowrap;
