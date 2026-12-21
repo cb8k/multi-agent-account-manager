@@ -16454,8 +16454,8 @@ body.wx-split-dragging {
   --wx-text-sub: #000000;
   --wx-text-muted: #000000;
   font-family: "Chicago", "Geneva", "PingFang SC", "Microsoft YaHei", sans-serif;
-  background:
-    repeating-conic-gradient(#000 0% 25%, #fff 0% 50%) 0 0 / 4px 4px;
+  /* 降噪：桌面底不用高密度棋盘（实机花屏），改 16px 稀疏浅点纹理 */
+  background: radial-gradient(circle, #c8c8c8 1px, #ffffff 1.5px) 0 0 / 16px 16px;
 }
 .desktop-shell.wx-desktop *,
 .desktop-shell.wx-desktop *::before,
@@ -16490,7 +16490,7 @@ body.wx-split-dragging {
 .wx-desktop .cue-direct-stage { background: #fff; }
 .wx-desktop .group-chat-header,
 .wx-desktop .cue-direct-header {
-  background: repeating-linear-gradient(to bottom, #000 0 1px, #fff 1px 3px);
+  background: repeating-linear-gradient(to bottom, #000 0 1px, #fff 1px 8px); /* 条纹降密度 8px 周期 */
   border-bottom: 2px solid #000;
   padding: 8px 16px;
   min-height: 48px;
@@ -16524,7 +16524,7 @@ body.wx-split-dragging {
 .wx-desktop select { border: 1px solid #000; background: #fff; color: #000; }
 .wx-desktop ::-webkit-scrollbar { width: 16px; height: 16px; }
 .wx-desktop ::-webkit-scrollbar-track {
-  background: repeating-conic-gradient(#000 0% 25%, #fff 0% 50%) 0 0 / 4px 4px;
+  background: #fff;
   border-left: 1px solid #000;
 }
 .wx-desktop ::-webkit-scrollbar-thumb { background: #fff; border: 1px solid #000; }
@@ -16545,7 +16545,8 @@ body.wx-split-dragging {
 }
 .wx-desktop .deck-progress-fill {
   display: block; height: 100%;
-  background: repeating-conic-gradient(#000 0% 25%, #fff 0% 50%) 0 0 / 4px 4px;
+  /* 抖动只留小面积进度条，格子放大到 8px 降闪烁 */
+  background: repeating-conic-gradient(#000 0% 25%, #fff 0% 50%) 0 0 / 8px 8px;
   border-right: 2px solid #000;
 }
 .wx-desktop .deck-members {
