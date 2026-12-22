@@ -4698,7 +4698,7 @@ function renderMobileWelfareEntry(): string {
           <span class="me-cell-icon">★</span>
           <span class="me-cell-main">
             <span class="me-cell-label">${escapeHtml(spEntry.text)}</span>
-            <span class="me-cell-sub">${tHtml("第三方赞助展示，与叠号无从属或担保关系")}</span>
+            <span class="me-cell-sub">${tHtml("第三方赞助展示，与 Cekindo Lab 无从属或担保关系")}</span>
           </span>
           ${spBadgeHtml}
           <span class="me-cell-arrow">›</span>
@@ -9268,7 +9268,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         bodyHtml = `
           <div class="welfare-wins-empty">
             <div class="welfare-wins-empty-title">${tHtml("登录后查看你的中奖与领奖记录")}</div>
-            <div class="modal-hint" style="margin:4px 0 12px">${tHtml("所有中奖的 Pro 天数、住宅 IP、账号与兑换码都会自动关联到你的叠号账号")}</div>
+            <div class="modal-hint" style="margin:4px 0 12px">${tHtml("所有中奖的 Pro 天数、住宅 IP、账号与兑换码都会自动关联到你的 Cekindo Lab 账号")}</div>
             <button id="welfare-open-account-btn" class="btn primary mini-test-btn" type="button">${tHtml("前往登录账号")}</button>
           </div>
         `;
@@ -9326,7 +9326,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           if (!loggedIn) {
             actionHtml = `
               <div class="welfare-cta-row">
-                <span class="modal-hint" style="margin:0">${tHtml("登录叠号账号后即可免费报名")}</span>
+                <span class="modal-hint" style="margin:0">${tHtml("登录 Cekindo Lab 账号后即可免费报名")}</span>
                 <button id="welfare-open-account-btn" class="btn primary mini-test-btn" type="button">${tHtml("登录后报名")}</button>
               </div>
             `;
@@ -9892,7 +9892,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <div class="sync-section-title">${tHtml("WebDAV 私有云配置")}</div>
             <div class="modal-hint">${tHtml("支持坚果云、Nextcloud、AList / OpenList、NAS 等标准 WebDAV，所有数据均在本机 AES-256-GCM 端到端加密后上传。")}</div>
             ${providerTabsHtml}
-            <input id="sync-webdav-url" class="modal-input" maxlength="512" placeholder="${tHtml("WebDAV 地址（如 https://dav.jianguoyun.com/dav/diehao/）")}" value="${escapeHtml(modal.webdavUrlDraft)}" autocomplete="off" spellcheck="false" ${busyAny ? "disabled" : ""} />
+            <input id="sync-webdav-url" class="modal-input" maxlength="512" placeholder="${tHtml("WebDAV 地址（如 https://dav.jianguoyun.com/dav/cekindo-lab/）")}" value="${escapeHtml(modal.webdavUrlDraft)}" autocomplete="off" spellcheck="false" ${busyAny ? "disabled" : ""} />
             <div class="sync-inline-row">
               <input id="sync-webdav-user" class="modal-input" maxlength="128" placeholder="${tHtml("用户名 / 邮箱")}" value="${escapeHtml(modal.webdavUserDraft)}" autocomplete="off" spellcheck="false" ${busyAny ? "disabled" : ""} />
               <input id="sync-webdav-pass" class="modal-input" type="password" maxlength="256" placeholder="${tHtml("应用密码")}" value="${escapeHtml(modal.webdavPassDraft)}" autocomplete="off" ${busyAny ? "disabled" : ""} />
@@ -10919,7 +10919,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   ${accountModal.batchResult.results
                     .filter((r) => !r.ok)
                     .slice(0, 6)
-                    .map((r) => `<div style="font-size:11.5px;">#${r.index + 1} ${escapeHtml(r.alias)}：${escapeHtml(tBackend(r.error || "导入失败"))}</div>`)
+                    .map((r) => `<div style="font-size:12px;line-height:16px;">#${r.index + 1} ${escapeHtml(r.alias)}：${escapeHtml(tBackend(r.error || "导入失败"))}</div>`)
                     .join("")}
                 </div>
               ` : ""}
@@ -29653,7 +29653,7 @@ function renderFatalBootstrapError(error: unknown): void {
     <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;">
       <div style="max-width:520px;width:100%;background:var(--wx-panel-bg,#fff);border:1px solid var(--wx-border,rgba(0,0,0,0.12));border-radius:14px;padding:22px 24px;box-shadow:0 12px 32px rgba(0,0,0,0.08);">
         <div style="font-size:16px;font-weight:700;margin-bottom:8px;">${tHtml("本地账号数据加载失败")}</div>
-        <div style="font-size:12.5px;color:var(--wx-text-sub,#666);line-height:1.55;margin-bottom:12px;">
+        <div style="font-size:13px;color:var(--wx-text-sub,#666);line-height:20px;margin-bottom:12px;">
           ${tHtml("为防止数据被覆盖，应用已停止写入并保留原有 accounts.db / accounts.json.bak 文件。请确认没有其他进程占用或检查磁盘权限后重试。")}
         </div>
         <pre style="margin:0 0 14px;padding:10px 12px;border-radius:8px;background:rgba(220,38,38,0.08);color:#b91c1c;font-size:12px;white-space:pre-wrap;word-break:break-word;">${escapeHtml(errText)}</pre>

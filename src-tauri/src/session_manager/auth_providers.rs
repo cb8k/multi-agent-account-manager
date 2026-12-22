@@ -3176,7 +3176,7 @@ impl SessionManager {
         } else if can_auto_monitor {
           None
         } else {
-          Some("已在系统默认浏览器打开 Google 账号选择页；macOS 限制第三方应用直接读取 Chrome 目录，请启用「叠号浏览器伴侣」扩展以自动回填 Cookie，或登录后点击下方「手动粘贴 Cookie」".to_string())
+          Some("已在系统默认浏览器打开 Google 账号选择页；macOS 限制第三方应用直接读取 Chrome 目录，请启用「Cekindo Lab 浏览器伴侣」扩展以自动回填 Cookie，或登录后点击下方「手动粘贴 Cookie」".to_string())
         };
         Self::snapshot_from_locked(&locked)
       };

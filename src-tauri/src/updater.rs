@@ -1394,7 +1394,7 @@ fn build_thanks_base(cfg: &RemoteThanksConfig, source: &str) -> SpecialThanksInf
       .as_deref()
       .map(str::trim)
       .filter(|s| !s.is_empty())
-      .unwrap_or("感谢每一位赞赏与支持「叠号」的朋友")
+      .unwrap_or("感谢每一位赞赏与支持「Cekindo Lab」的朋友")
       .to_string(),
     footer_tip: cfg
       .footer_tip

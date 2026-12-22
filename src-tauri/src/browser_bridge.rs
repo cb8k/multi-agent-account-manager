@@ -1134,7 +1134,7 @@ impl ClientSession {
         if let Ok(mut map) = self.rpc.gemini_waiters.lock() {
           map.remove(&request_id);
         }
-        Err("浏览器扩展未响应（请确认已更新并重新加载「叠号浏览器伴侣」扩展）".to_string())
+        Err("浏览器扩展未响应（请确认已更新并重新加载「Cekindo Lab 浏览器伴侣」扩展）".to_string())
       }
     }
   }

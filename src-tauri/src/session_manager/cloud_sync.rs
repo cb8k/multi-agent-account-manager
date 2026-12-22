@@ -1708,7 +1708,7 @@ impl SessionManager {
   ) -> Result<crate::sync_bundle::LanSyncShareInfo, String> {
     #[cfg(target_os = "android")]
     if !crate::platform::mobile::ensure_local_network_permission(app).await? {
-      return Err("未授予本地网络权限，请在系统设置中允许叠号访问本地网络后重试".to_string());
+      return Err("未授予本地网络权限，请在系统设置中允许 Cekindo Lab 访问本地网络后重试".to_string());
     }
     let _ = self.stop_lan_sync_share(app).await;
 
@@ -1838,7 +1838,7 @@ impl SessionManager {
     let (ip, port, pass) = crate::sync_bundle::parse_lan_target(&address, &passphrase)?;
     #[cfg(target_os = "android")]
     if !crate::platform::mobile::ensure_local_network_permission(app).await? {
-      return Err("未授予本地网络权限，请在系统设置中允许叠号访问本地网络后重试".to_string());
+      return Err("未授予本地网络权限，请在系统设置中允许 Cekindo Lab 访问本地网络后重试".to_string());
     }
     let encrypted = crate::sync_bundle::fetch_lan_sync_bundle(ip, port, &pass).await?;
     let payload = crate::sync_bundle::decrypt_sync_bundle(&encrypted, &pass)?;

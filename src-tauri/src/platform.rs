@@ -127,7 +127,7 @@ pub fn set_prevent_sleep(enabled: bool) {
           if let Ok(child) = std::process::Command::new("systemd-inhibit")
             .args([
               "--what=idle:sleep",
-              "--who=Diehao",
+              "--who=Cekindo Lab",
               "--why=Prevent sleep enabled",
               "--mode=block",
               "cat",

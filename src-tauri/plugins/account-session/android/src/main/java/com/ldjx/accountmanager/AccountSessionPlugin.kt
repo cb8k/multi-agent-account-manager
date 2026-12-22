@@ -1099,7 +1099,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     source.inputStream().use { input -> input.copyTo(out) }
                 }
                 val location = when {
-                    saved.inGallery -> "Pictures/Diehao/${saved.filename}"
+                    saved.inGallery -> "Pictures/Cekindo Lab/${saved.filename}"
                     saved.publicDownloads -> "Download/${saved.filename}"
                     else -> saved.directory?.resolve(saved.filename)?.absolutePath ?: saved.filename
                 }

@@ -16774,3 +16774,345 @@ body.wx-split-dragging {
   font-size: 13px; line-height: 20px; padding: 6px 12px;
   display: flex; align-items: center; gap: 8px;
 }
+/* ===== 锤子风文字排版 v2.3 全扫 =====
+   v2.2 只覆盖列表/气泡/输入/标题栏；其余表面仍有小数字号，
+   本层把桌面端全部小数字号取整并配整数行高，移动端不动。 */
+.wx-desktop .account-device-cur-tag { font-size: 11px; line-height: 16px; }
+.wx-desktop .account-device-name { font-size: 13px; line-height: 20px; }
+.wx-desktop .account-device-plat { font-size: 11px; line-height: 16px; }
+.wx-desktop .account-section-meta { font-size: 12px; line-height: 16px; }
+.wx-desktop .account-section-title { font-size: 13px; line-height: 20px; }
+.wx-desktop .account-sub { font-size: 12px; line-height: 16px; }
+.wx-desktop .ai-note-action-preview { font-size: 12px; line-height: 16px; }
+.wx-desktop .ai-note-action-sub { font-size: 12px; line-height: 16px; }
+.wx-desktop .ai-note-kind-badge { font-size: 11px; line-height: 16px; }
+.wx-desktop .ai-note-status-badge { font-size: 11px; line-height: 16px; }
+.wx-desktop .ai-note-toggle-text strong { font-size: 13px; line-height: 20px; }
+.wx-desktop .alias-manual-hint { font-size: 11px; line-height: 16px; }
+.wx-desktop .appearance-sub { font-size: 12px; line-height: 16px; }
+.wx-desktop .avatar { font-size: 13px; line-height: 20px; }
+.wx-desktop .bridge-sub-label { font-size: 12px; line-height: 16px; }
+.wx-desktop .btn { font-size: 13px; line-height: 20px; }
+.wx-desktop .community-wechat-row { font-size: 13px; line-height: 20px; }
+.wx-desktop .compact-cookie-textarea { font-size: 12px; line-height: 16px; }
+.wx-desktop .composer-attach-file-name { font-size: 12px; line-height: 16px; }
+.wx-desktop .cookie-detail-box { font-size: 12px; line-height: 16px; }
+.wx-desktop .cookie-expiry-line.inline { font-size: 11px; line-height: 16px; }
+.wx-desktop .cu-perm-pill { font-size: 12px; line-height: 16px; }
+.wx-desktop .cue-agent-bar-label { font-size: 12px; line-height: 16px; }
+.wx-desktop .cue-agent-bar-ops .mini-link-btn { font-size: 12px; line-height: 16px; }
+.wx-desktop .cue-agent-empty { font-size: 12px; line-height: 16px; }
+.wx-desktop .cue-agent-pill-btn { font-size: 12px; line-height: 16px; }
+.wx-desktop .cue-direct-actions .btn { font-size: 12px; line-height: 16px; }
+.wx-desktop .cue-direct-sub { font-size: 12px; line-height: 16px; }
+.wx-desktop .dash-sub-note { font-size: 11px; line-height: 16px; }
+.wx-desktop .desktop-control-bar { font-size: 13px; line-height: 20px; }
+.wx-desktop .desktop-control-stop-btn { font-size: 12px; line-height: 16px; }
+.wx-desktop .direct-attach-chip { font-size: 12px; line-height: 16px; }
+.wx-desktop .direct-topic-meta { font-size: 11px; line-height: 16px; }
+.wx-desktop .direct-topics-head { font-size: 12px; line-height: 16px; }
+.wx-desktop .direct-user-file-pill { font-size: 12px; line-height: 16px; }
+.wx-desktop .download-toast { font-size: 12px; line-height: 16px; }
+.wx-desktop .empty-list { font-size: 13px; line-height: 20px; }
+.wx-desktop .ext-agent-name { font-size: 13px; line-height: 20px; }
+.wx-desktop .ext-model-select { font-size: 13px; line-height: 20px; }
+.wx-desktop .filter-cfg-count { font-size: 12px; line-height: 16px; }
+.wx-desktop .filter-cfg-name { font-size: 14px; line-height: 20px; }
+.wx-desktop .glass-cmd-kbd { font-size: 11px; line-height: 16px; }
+.wx-desktop .glass-cmd-pill { font-size: 12px; line-height: 16px; }
+.wx-desktop .glass-topbar-title { font-size: 14px; line-height: 20px; }
+.wx-desktop .group-auth-card { font-size: 12px; line-height: 16px; }
+.wx-desktop .group-auto-pill { font-size: 11px; line-height: 16px; }
+.wx-desktop .group-bubble { font-size: 14px; line-height: 20px; }
+.wx-desktop .group-chat-title { font-size: 16px; line-height: 22px; }
+.wx-desktop .group-empty-desc { font-size: 13px; line-height: 20px; }
+.wx-desktop .group-empty-title { font-size: 15px; line-height: 22px; }
+.wx-desktop .group-error-box { font-size: 12px; line-height: 16px; }
+.wx-desktop .group-header-actions .btn { font-size: 12px; line-height: 16px; }
+.wx-desktop .group-hops-input { font-size: 12px; line-height: 16px; }
+.wx-desktop .group-media-doc-name { font-size: 13px; line-height: 20px; }
+.wx-desktop .group-media-doc-snippet { font-size: 12px; line-height: 16px; }
+.wx-desktop .group-member-chip { font-size: 12px; line-height: 16px; }
+.wx-desktop .group-mention-group-title { font-size: 11px; line-height: 16px; }
+.wx-desktop .group-mention-item { font-size: 13px; line-height: 20px; }
+.wx-desktop .group-msg-foot { font-size: 11px; line-height: 16px; }
+.wx-desktop .group-msg-name { font-size: 13px; line-height: 20px; }
+.wx-desktop .group-msg-quote-ref { font-size: 12px; line-height: 16px; }
+.wx-desktop .group-option-name { font-size: 13px; line-height: 20px; }
+.wx-desktop .group-option-sub { font-size: 11px; line-height: 16px; }
+.wx-desktop .group-relay-tpl-select { font-size: 12px; line-height: 16px; }
+.wx-desktop .group-round-status-bar { font-size: 12px; line-height: 16px; }
+.wx-desktop .group-row-preview { font-size: 12px; line-height: 16px; }
+.wx-desktop .group-stage-pill { font-size: 11px; line-height: 16px; }
+.wx-desktop .group-status-pill { font-size: 11px; line-height: 16px; }
+.wx-desktop .group-target-chip { font-size: 12px; line-height: 16px; }
+.wx-desktop .group-task-summary-deliv { font-size: 11px; line-height: 16px; }
+.wx-desktop .group-task-summary-manage { font-size: 12px; line-height: 16px; }
+.wx-desktop .group-task-summary-row { font-size: 12px; line-height: 16px; }
+.wx-desktop .icon-btn { font-size: 13px; line-height: 20px; }
+.wx-desktop .im-chat-name { font-size: 15px; line-height: 22px; }
+.wx-desktop .im-chat-preview { font-size: 13px; line-height: 20px; }
+.wx-desktop .inline-relogin-btn { font-size: 11px; line-height: 16px; }
+.wx-desktop .inline-rename-link { font-size: 11px; line-height: 16px; }
+.wx-desktop .lg-dock-app-tile.ext-api { font-size: 10px; line-height: 14px; }
+.wx-desktop .lg-dock-pager-text { font-size: 10px; line-height: 14px; }
+.wx-desktop .lg-topbar-chip { font-size: 12px; line-height: 16px; }
+.wx-desktop .mcp-section-title { font-size: 13px; line-height: 20px; }
+.wx-desktop .me-cell-sub { font-size: 12px; line-height: 16px; }
+.wx-desktop .me-cell-val { font-size: 13px; line-height: 20px; }
+.wx-desktop .me-profile-name { font-size: 17px; line-height: 24px; }
+.wx-desktop .media-preview-text { font-size: 13px; line-height: 20px; }
+.wx-desktop .mini-btn { font-size: 12px; line-height: 16px; }
+.wx-desktop .mini-link-btn { font-size: 12px; line-height: 16px; }
+.wx-desktop .mobile-quick-item { font-size: 14px; line-height: 20px; }
+.wx-desktop .mobile-search-input { font-size: 14px; line-height: 20px; }
+.wx-desktop .mobile-shell .group-member-chip { font-size: 12px; line-height: 16px; }
+.wx-desktop .mobile-shell .group-send-btn { font-size: 14px; line-height: 20px; }
+.wx-desktop .modal-textarea { font-size: 13px; line-height: 20px; }
+.wx-desktop .modal-textarea.code { font-size: 12px; line-height: 16px; }
+.wx-desktop .modal-title { font-size: 15px; line-height: 22px; }
+.wx-desktop .muse-choice-btn { font-size: 14px; line-height: 20px; }
+.wx-desktop .note-content-textarea { font-size: 13px; line-height: 20px; }
+.wx-desktop .notify-volume-pct { font-size: 12px; line-height: 16px; }
+.wx-desktop .placeholder-desc { font-size: 13px; line-height: 20px; }
+.wx-desktop .placeholder-title { font-size: 17px; line-height: 24px; }
+.wx-desktop .pool-acc-tag { font-size: 11px; line-height: 16px; }
+.wx-desktop .pool-account-item { font-size: 13px; line-height: 20px; }
+.wx-desktop .pool-proto-tag { font-size: 10px; line-height: 14px; }
+.wx-desktop .pool-sub-error { font-size: 12px; line-height: 16px; }
+.wx-desktop .pool-tab-btn { font-size: 12px; line-height: 16px; }
+.wx-desktop .pool-test-list { font-size: 12px; line-height: 16px; }
+.wx-desktop .preset-chip { font-size: 12px; line-height: 16px; }
+.wx-desktop .proxy-test-box { font-size: 12px; line-height: 16px; }
+.wx-desktop .qq-empty-hint { font-size: 13px; line-height: 20px; }
+.wx-desktop .qq-head-manage-btn { font-size: 12px; line-height: 16px; }
+.wx-desktop .quota-extra-pill { font-size: 11px; line-height: 16px; }
+.wx-desktop .quota-plan-label { font-size: 12px; line-height: 16px; }
+.wx-desktop .quota-val { font-size: 12px; line-height: 16px; }
+.wx-desktop .rail-util-label { font-size: 11px; line-height: 16px; }
+.wx-desktop .relay-proxy-status { font-size: 12px; line-height: 16px; }
+.wx-desktop .relay-proxy-title-row { font-size: 13px; line-height: 20px; }
+.wx-desktop .reorder-btn { font-size: 8px; line-height: 12px; }
+.wx-desktop .setting-label { font-size: 13px; line-height: 20px; }
+.wx-desktop .settings-nav-badge { font-size: 11px; line-height: 16px; }
+.wx-desktop .settings-nav-link { font-size: 13px; line-height: 20px; }
+.wx-desktop .settings-tab-btn { font-size: 13px; line-height: 20px; }
+.wx-desktop .shortcut-status-pill { font-size: 11px; line-height: 16px; }
+.wx-desktop .skill-editor-title { font-size: 12px; line-height: 16px; }
+.wx-desktop .status-pill { font-size: 11px; line-height: 16px; }
+.wx-desktop .sync-account-picker-head { font-size: 13px; line-height: 20px; }
+.wx-desktop .sync-privacy-note { font-size: 12px; line-height: 16px; }
+.wx-desktop .sync-relay-toggle { font-size: 13px; line-height: 20px; }
+.wx-desktop .sync-section-title { font-size: 13px; line-height: 20px; }
+.wx-desktop .toolbar-chip { font-size: 12px; line-height: 16px; }
+.wx-desktop .tpl-preview { font-size: 12px; line-height: 16px; }
+.wx-desktop .tpl-title { font-size: 13px; line-height: 20px; }
+.wx-desktop .update-notes { font-size: 12px; line-height: 16px; }
+.wx-desktop .update-progress-meta { font-size: 12px; line-height: 16px; }
+.wx-desktop .update-version-pill { font-size: 12px; line-height: 16px; }
+.wx-desktop .welfare-cat-chip { font-size: 12px; line-height: 16px; }
+.wx-desktop .welfare-coupon-box { font-size: 12px; line-height: 16px; }
+.wx-desktop .welfare-lottery-meta { font-size: 12px; line-height: 16px; }
+.wx-desktop .welfare-prize-name { font-size: 13px; line-height: 20px; }
+.wx-desktop .welfare-secret-val { font-size: 12px; line-height: 16px; }
+.wx-desktop .welfare-sponsor-badge { font-size: 11px; line-height: 16px; }
+.wx-desktop .welfare-sponsor-cat { font-size: 11px; line-height: 16px; }
+.wx-desktop .welfare-sponsor-name { font-size: 14px; line-height: 20px; }
+.wx-desktop .welfare-tab { font-size: 13px; line-height: 20px; }
+.wx-desktop .welfare-win-k { font-size: 12px; line-height: 16px; }
+.wx-desktop .welfare-win-note { font-size: 12px; line-height: 16px; }
+.wx-desktop .welfare-win-submeta { font-size: 12px; line-height: 16px; }
+.wx-desktop .welfare-winner-row { font-size: 12px; line-height: 16px; }
+.wx-desktop .workflow-hark-hint { font-size: 12px; line-height: 16px; }
+.wx-desktop .wx-chat-filter-bar.is-mobile .wx-chat-filter-pill { font-size: 13px; line-height: 20px; }
+.wx-desktop .wx-chat-name { font-size: 14px; line-height: 20px; }
+.wx-desktop .wx-chat-preview { font-size: 12px; line-height: 16px; }
+.wx-desktop .wx-chat-time { font-size: 11px; line-height: 16px; }
+.wx-desktop .wx-contact-empty { font-size: 12px; line-height: 16px; }
+.wx-desktop .wx-contact-name { font-size: 14px; line-height: 20px; }
+.wx-desktop .wx-contact-sub { font-size: 12px; line-height: 16px; }
+.wx-desktop .wx-drawer-context-box { font-size: 12px; line-height: 16px; }
+.wx-desktop .wx-drawer-grid-name { font-size: 11px; line-height: 16px; }
+.wx-desktop .wx-drawer-kv { font-size: 12px; line-height: 16px; }
+.wx-desktop .wx-drawer-name { font-size: 14px; line-height: 20px; }
+.wx-desktop .wx-empty-text { font-size: 13px; line-height: 20px; }
+.wx-desktop .wx-group-count-txt { font-size: 14px; line-height: 20px; }
+.wx-desktop .wx-group-title { font-size: 12px; line-height: 16px; }
+.wx-desktop .wx-mobile .mobile-nav-item { font-size: 11px; line-height: 16px; }
+.wx-desktop .wx-mobile .wx-mob-chat-row .wx-brand-tag { font-size: 10px; line-height: 14px; }
+.wx-desktop .wx-mobile .wx-mob-chat-row .wx-chat-name { font-size: 16px; line-height: 22px; }
+.wx-desktop .wx-mobile .wx-mob-chat-row .wx-chat-time { font-size: 12px; line-height: 16px; }
+.wx-desktop .wx-mobile .wx-mob-chat-row .wx-pin-btn { font-size: 11px; line-height: 16px; }
+.wx-desktop .wx-plus-item { font-size: 13px; line-height: 20px; }
+.wx-desktop .wx-pool-acc-chip { font-size: 11px; line-height: 16px; }
+.wx-desktop .wx-quota-popover-badge { font-size: 11px; line-height: 16px; }
+.wx-desktop .wx-quota-popover-sub { font-size: 11px; line-height: 16px; }
+.wx-desktop .wx-quota-reset { font-size: 11px; line-height: 16px; }
+.wx-desktop .wx-search-hit-name { font-size: 13px; line-height: 20px; }
+.wx-desktop .wx-search-hit-snippet { font-size: 12px; line-height: 16px; }
+.wx-desktop .wx-search-input { font-size: 13px; line-height: 20px; }
+.wx-desktop .wx-target-popover-head { font-size: 12px; line-height: 16px; }
+.wx-desktop .wx-task-card-title { font-size: 13px; line-height: 20px; }
+.wx-desktop .wx-tool-alert-dot { font-size: 10px; line-height: 14px; }
+.wx-desktop .wx-toolbar-chip { font-size: 12px; line-height: 16px; }
+
+/* ===== 十轮自检 R1 字号：相对字号取整 ===== */
+.wx-desktop .group-mention-tag { font-size: 12px; line-height: 16px; }
+
+/* ===== 十轮自检 R2 间距/行高取整 ===== */
+.wx-desktop .shortcut-pill { padding: 2px 6px; }
+.wx-desktop .quota-extra-pill { padding: 2px 6px; }
+.wx-desktop .group-provider-tag { padding: 2px 6px; }
+.wx-desktop .group-status-pill { padding: 2px 6px; }
+.wx-desktop .rail-label { line-height: 12px; }
+.wx-desktop .notice-bar { line-height: 18px; }
+.wx-desktop .quota-sub-text { line-height: 14px; }
+.wx-desktop .modal-check-row { line-height: 18px; }
+.wx-desktop .modal-desc { line-height: 20px; }
+.wx-desktop .modal-hint { line-height: 16px; }
+.wx-desktop .update-error-box { line-height: 18px; }
+.wx-desktop .update-outcome-box { line-height: 18px; }
+.wx-desktop .notify-preset-btn { line-height: 16px; }
+.wx-desktop .cookie-expiry-line { line-height: 14px; }
+.wx-desktop .chat-time-divider span { line-height: 14px; }
+.wx-desktop .direct-approval-summary { line-height: 18px; }
+.wx-desktop .group-pin-icon-btn[data-tooltip]::after { line-height: 14px; }
+.wx-desktop .skill-card-desc { line-height: 16px; }
+.wx-desktop .sync-summary-box { line-height: 18px; }
+.wx-desktop .pool-textarea { line-height: 18px; }
+.wx-desktop .wx-rail-label { line-height: 12px; }
+.wx-desktop .wx-rail-util-btn span { line-height: 12px; }
+.wx-desktop .ext-host-tag { line-height: 14px; }
+.wx-desktop .ext-remote-pill { line-height: 14px; }
+.wx-desktop .ext-local-pill { line-height: 14px; }
+.wx-desktop .brain-mobile-note { line-height: 18px; }
+.wx-desktop .wx-quota-popover-note { line-height: 16px; }
+.wx-desktop .wx-quota-popover-fallback { line-height: 16px; }
+.wx-desktop .wx-pools-sub { line-height: 16px; }
+.wx-desktop .wx-drawer-member-item { line-height: 16px; }
+.wx-desktop .wx-drawer-btn { line-height: 16px; }
+.wx-desktop .community-tip-box { line-height: 18px; }
+.wx-desktop .ai-note-toggle-text small { line-height: 16px; }
+.wx-desktop .account-section-sub { line-height: 18px; }
+.wx-desktop .diag-preview-pre { line-height: 16px; }
+.wx-desktop .welfare-entry-badge { line-height: 14px; }
+.wx-desktop .welfare-sponsor-tagline { line-height: 18px; }
+
+/* ===== 十轮自检 R3 对比度 ===== */
+.wx-desktop { --text-muted: #64748b; --wx-text-muted: #767676; }
+.wx-desktop .rail-label { line-height: 14px; }
+
+/* ===== 十轮自检 R4 单行截断 ===== */
+.wx-desktop .status-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .proxy-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .quota-warning-badge { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .loading-status-badge { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .account-sub { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .quota-plan-label { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .quota-extra-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .auth-status-badge { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .toolbar-chip { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .shortcut-status-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .group-header-title-row .count-badge { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .group-member-chip { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .group-chip-provider { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .group-target-chip { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .group-mention-item-label { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .group-stage-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .pool-label-row .btn { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .pool-label-row .mini-link-btn { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .wx-chat-filter-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .ext-host-tag { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .ext-remote-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .ext-local-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .wx-tool-chip { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .wx-pill-btn { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .wx-stage-mode-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .wx-stage-quota-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .wx-stage-route-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .wx-toolbar-chip { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .dash-status-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .dash-cookie-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .pool-sub-filter-row .mini-link-btn { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .glass-topbar-title { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .glass-cmd-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .lg-topbar-chip { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .glass-account-pill { overflow: hidden; text-overflow: ellipsis; }
+.wx-desktop .deck-progress-label { overflow: hidden; text-overflow: ellipsis; }
+/* 36 selectors */
+
+/* ===== 十轮自检 R5 flex 对齐/收缩 ===== */
+.wx-desktop .conflict-actions { align-items: center; }
+.wx-desktop .modal-footer { align-items: center; }
+.wx-desktop .preset-chips { align-items: center; }
+.wx-desktop .notify-sound-presets { align-items: center; }
+.wx-desktop .cue-stage-actions { align-items: center; }
+.wx-desktop .cue-token-actions { align-items: center; }
+.wx-desktop .group-member-bar { align-items: center; }
+.wx-desktop .chat-time-divider { align-items: center; }
+.wx-desktop .direct-attach-row { align-items: center; }
+.wx-desktop .direct-user-media { align-items: center; }
+.wx-desktop .direct-approval-actions { align-items: center; }
+.wx-desktop .composer-attach-tray { align-items: center; }
+.wx-desktop .skill-editor-actions { align-items: center; }
+.wx-desktop .adapter-chip-row { align-items: center; }
+.wx-desktop .pool-tabs-row { align-items: center; }
+.wx-desktop .cue-role-composer-actions { align-items: center; }
+.wx-desktop .pool-test-item { align-items: center; }
+.wx-desktop .pool-quick-actions { align-items: center; }
+.wx-desktop .wx-chat-row:hover .wx-pin-btn { align-items: center; }
+.wx-desktop .wx-pin-btn.pinned { align-items: center; }
+.wx-desktop .wx-contact-row:hover .wx-row-ops { align-items: center; }
+.wx-desktop .wx-pool-accounts { align-items: center; }
+.wx-desktop .wx-empty-actions { align-items: center; }
+.wx-desktop .sponsor-qr-grid { align-items: center; }
+.wx-desktop .direct-topics-wrap { align-items: center; }
+.wx-desktop .tpl-item-ops { align-items: center; }
+.wx-desktop .dash-filter-group { align-items: center; }
+.wx-desktop .wx-chat-row:hover .wx-chat-del-btn { align-items: center; }
+.wx-desktop .wx-chat-del-btn.always-show { align-items: center; }
+.wx-desktop .cue-stage-danger-row { align-items: center; }
+.wx-desktop .cue-subroles-grid { align-items: center; }
+.wx-desktop .mcp-btn-row { align-items: center; }
+.wx-desktop .appearance-seg { align-items: center; }
+.wx-desktop .glass-split-profile-strip { align-items: center; }
+.wx-desktop .wx-task-filter-row { align-items: center; }
+.wx-desktop .wx-task-card-meta { align-items: center; }
+.wx-desktop .wx-task-deliverables { align-items: center; }
+.wx-desktop .wx-task-card-ops { align-items: center; }
+.wx-desktop .welfare-cat-row { align-items: center; }
+.wx-desktop .welfare-perk-row { align-items: center; }
+.wx-desktop .welfare-lottery-meta { align-items: center; }
+.wx-desktop .welfare-win-submeta { align-items: center; }
+.wx-desktop .welfare-win-meta-tags { align-items: center; }
+.wx-desktop .wx-chat-main, .wx-desktop .wx-contact-main, .wx-desktop .group-msg-main, .wx-desktop .group-msg-col { min-width: 0; }
+
+/* ===== 十轮自检 R6 边框取整/焦点 ===== */
+.wx-desktop .copy-cookie-icon::before, .wx-desktop .copy-cookie-icon::after { border-width: 1px; }
+.wx-desktop .stage-orbit-ring { border-width: 2px; }
+.wx-desktop .avatar.group-mini-avatar, .wx-desktop .muse-choice-btn,
+.wx-desktop .group-check-box, .wx-desktop .wx-unread-badge,
+.wx-desktop .lg-dock-dot, .wx-desktop .quota-source-card::after { border-width: 2px; }
+.wx-desktop .group-msg-quote-ref { border-left-width: 3px; }
+.wx-desktop button:focus-visible, .wx-desktop input:focus-visible,
+.wx-desktop textarea:focus-visible, .wx-desktop select:focus-visible,
+.wx-desktop [tabindex]:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+
+/* ===== 十轮自检 R7 过小字号/字距 ===== */
+.wx-desktop .rail-pending-tag, .wx-desktop .group-picker-plogo,
+.wx-desktop .wx-badge-dot, .wx-desktop .wx-rail-count-pill,
+.wx-desktop .wx-gg-cell, .wx-desktop .wx-group-icon-pill,
+.wx-desktop .glass-icon-pill.computer-control-pill .computer-control-count { font-size: 10px; line-height: 14px; }
+.wx-desktop .provider-title, .wx-desktop .account-alias,
+.wx-desktop .placeholder-title, .wx-desktop .group-media-ext-badge,
+.wx-desktop .composer-attach-file-ext, .wx-desktop .account-pro-badge,
+.wx-desktop .quota-source-name { letter-spacing: 0; }
+
+/* ===== 十轮自检 R8 层级 ===== */
+.wx-desktop > .wx-top-toast, .wx-desktop > .download-toast { z-index: 300; }
+.wx-desktop .inline-modal { z-index: 200; }
+.wx-desktop .wx-quota-popover { z-index: 210; }
+
+/* ===== 十轮自检 R9 暗色对比度 ===== */
+:root[data-theme="dark"] .wx-desktop { --text-muted: #8fa1b8; --wx-text-muted: #9aa7ba; }
+:root[data-theme="dark"] .wx-desktop ::selection { background: #2e538d; color: #f1f5f9; }

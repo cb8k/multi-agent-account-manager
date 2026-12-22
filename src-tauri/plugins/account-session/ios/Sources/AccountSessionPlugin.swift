@@ -1442,17 +1442,17 @@ public class AccountSessionPlugin: Plugin {
             IosMediaSaver.saveImageFileToPhotoLibrary(fileUrl: destination) { savedToPhotos in
               if savedToPhotos {
                 invoke.resolve(SaveDownloadResult(
-                  location: AccountSessionLanguage.text("相册 & 文件/叠号/Downloads/\(finalName)", "Photos & Files/叠号/Downloads/\(finalName)")
+                  location: AccountSessionLanguage.text("相册 & 文件/Cekindo Lab/Downloads/\(finalName)", "Photos & Files/Cekindo Lab/Downloads/\(finalName)")
                 ))
               } else {
                 if let presenter = self?.resolvePresenterViewController() {
                   IosMediaSaver.presentShareSheet(fileUrl: destination, from: presenter)
                 }
-                invoke.resolve(SaveDownloadResult(location: "叠号/Downloads/\(finalName)"))
+                invoke.resolve(SaveDownloadResult(location: "Cekindo Lab/Downloads/\(finalName)"))
               }
             }
           } else {
-            invoke.resolve(SaveDownloadResult(location: "叠号/Downloads/\(finalName)"))
+            invoke.resolve(SaveDownloadResult(location: "Cekindo Lab/Downloads/\(finalName)"))
           }
         } catch {
           invoke.reject(AccountSessionLanguage.text(

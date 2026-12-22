@@ -1225,7 +1225,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
       "type": "function",
       "function": {
         "name": "desktop_send_file",
-        "description": "Send a local file or image from this computer directly back into the current Diehao chat (automatically synced encrypted to mobile during remote control). NEVER use screenshot/mouse/keyboard to operate Diehao's own window.",
+        "description": "Send a local file or image from this computer directly back into the current Cekindo Lab chat (automatically synced encrypted to mobile during remote control). NEVER use screenshot/mouse/keyboard to operate Cekindo Lab's own window.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -1857,7 +1857,7 @@ mod desktop_impl {
         Ok(w) => Some(w),
         Err(code) if code == K_AX_ERROR_API_DISABLED || (!trusted && code == K_AX_ERROR_CANNOT_COMPLETE) => {
           return Err(format!(
-            "读取控件树失败（辅助功能未生效，错误码 {code}）：请在系统设置 → 隐私与安全性 → 辅助功能中，先用「-」移除旧的「叠号」条目再重新添加并重启应用"
+            "读取控件树失败（辅助功能未生效，错误码 {code}）：请在系统设置 → 隐私与安全性 → 辅助功能中，先用「-」移除旧的「Cekindo Lab」条目再重新添加并重启应用"
           ));
         }
         Err(_) => {
@@ -1886,7 +1886,7 @@ mod desktop_impl {
 
       if !trusted && win_owned.is_none() {
         return Err(
-          "读取控件树失败（辅助功能未授权或系统授权缓存失效）：请在系统设置 → 隐私与安全性 → 辅助功能中，先用「-」移除旧的「叠号」条目再重新添加并重启应用"
+          "读取控件树失败（辅助功能未授权或系统授权缓存失效）：请在系统设置 → 隐私与安全性 → 辅助功能中，先用「-」移除旧的「Cekindo Lab」条目再重新添加并重启应用"
             .to_string(),
         );
       }

@@ -4460,14 +4460,14 @@ impl SessionManager {
     let (logs, log_lines) = crate::observability::read_sanitized_logs(256 * 1024);
     let meta_pretty = serde_json::to_string_pretty(&meta).unwrap_or_else(|_| "{}".to_string());
     let bundle = format!(
-      "=== Diehao Diagnostic Bundle ===\nGeneratedAtMs: {}\nSummary: {}\n\n--- Environment Meta (Sanitized) ---\n{}\n\n--- Logs (Sanitized) ---\n{}\n",
+      "=== Cekindo Lab Diagnostic Bundle ===\nGeneratedAtMs: {}\nSummary: {}\n\n--- Environment Meta (Sanitized) ---\n{}\n\n--- Logs (Sanitized) ---\n{}\n",
       now_ms(),
       if clean_summary.is_empty() { "(none)" } else { &clean_summary },
       meta_pretty,
       if logs.is_empty() { "(no logs recorded)" } else { &logs }
     );
     let byte_size = bundle.len();
-    let filename = format!("diehao-diag-{}.txt", now_ms() / 1000);
+    let filename = format!("cekindo-lab-diag-{}.txt", now_ms() / 1000);
     #[cfg(desktop)]
     let configured_dir = self.configured_download_directory();
     #[cfg(not(desktop))]

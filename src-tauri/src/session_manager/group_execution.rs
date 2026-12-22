@@ -468,7 +468,7 @@ impl SessionManager {
         }
       } else {
         self.cancel_group_muse_watcher(&base_key.uuid, group_id);
-        let muse_group_title = format!("叠号群聊 · {group_name}");
+        let muse_group_title = format!("Cekindo Lab 群聊 · {group_name}");
         Box::pin(self.send_muse_group_protocol_with_tracking(
           &base_key,
           &muse_group_title,
