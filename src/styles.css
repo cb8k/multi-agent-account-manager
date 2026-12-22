@@ -17116,3 +17116,47 @@ body.wx-split-dragging {
 /* ===== 十轮自检 R9 暗色对比度 ===== */
 :root[data-theme="dark"] .wx-desktop { --text-muted: #8fa1b8; --wx-text-muted: #9aa7ba; }
 :root[data-theme="dark"] .wx-desktop ::selection { background: #2e538d; color: #f1f5f9; }
+
+/* ===== 移动端群聊：模式置顶 + 底部三层控制 + 输入两层（行距收紧） ===== */
+.wx-mobile.mobile-shell .wx-mob-group-header { gap: 4px; padding-top: 6px; padding-bottom: 6px; }
+.wx-mobile.mobile-shell .wx-mob-group-mode-row { width: 100%; }
+.wx-mobile.mobile-shell .mob-mode-group { display: flex; gap: 4px; flex-wrap: nowrap; width: 100%; }
+.wx-mobile.mobile-shell .mob-mode-group .workflow-mode-btn {
+  flex: 1 1 0; height: 28px; padding: 0 4px; font-size: 13px; line-height: 28px;
+  border-radius: 8px; text-align: center;
+}
+.wx-mobile.mobile-shell .group-composer { gap: 4px; padding: 6px 8px; }
+.wx-mobile.mobile-shell .group-round-status-bar.compact { padding: 2px 4px; }
+.wx-mobile.mobile-shell .group-workflow-bar.mob-control-row {
+  gap: 4px; padding: 0; justify-content: flex-start;
+}
+.wx-mobile.mobile-shell .mob-control-row .workflow-mode-btn,
+.wx-mobile.mobile-shell .mob-control-row .workflow-hop-btn {
+  height: 28px; padding: 0 8px; font-size: 12px; line-height: 28px; border-radius: 8px;
+}
+.wx-mobile.mobile-shell .mob-control-row .workflow-commander-select {
+  height: 28px; max-width: 46%; font-size: 12px; border-radius: 8px; padding: 0 4px;
+}
+.wx-mobile.mobile-shell .mob-control-row .workflow-label { font-size: 11px; margin-right: 0; }
+.wx-mobile.mobile-shell .mob-control-row .group-hops-input { height: 28px; width: 40px; font-size: 12px; }
+.wx-mobile.mobile-shell .group-target-chips.grouped { gap: 4px; }
+.wx-mobile.mobile-shell .group-target-chip {
+  height: 28px; padding: 0 8px; font-size: 12px; line-height: 28px; border-radius: 8px;
+}
+.wx-mobile.mobile-shell .target-category-group { padding: 2px 4px 2px 2px; gap: 3px; border-radius: 8px; }
+.wx-mobile.mobile-shell .group-input-row.mob-two-layer {
+  flex-wrap: wrap; row-gap: 4px; column-gap: 6px; align-items: center;
+}
+.wx-mobile.mobile-shell .group-input-row.mob-two-layer .composer-input-box {
+  order: -1; flex: 1 1 100%; min-height: 0; border-radius: 12px;
+}
+.wx-mobile.mobile-shell .group-input-row.mob-two-layer .composer-input-box .group-chat-input {
+  min-height: 52px; max-height: 120px; line-height: 19px; padding: 6px 10px;
+}
+.wx-mobile.mobile-shell .group-input-row.mob-two-layer .direct-attach-btn {
+  width: 34px; height: 34px; min-width: 34px;
+}
+.wx-mobile.mobile-shell .group-input-row.mob-two-layer #group-broadcast-direct-btn { margin-left: auto; }
+.wx-mobile.mobile-shell .group-input-row.mob-two-layer .group-send-btn {
+  height: 34px; padding: 0 14px; font-size: 13px; border-radius: 17px;
+}
