@@ -68,12 +68,16 @@ struct TrayItems {
 
 #[tauri::command]
 async fn get_manager_state(mgr: State<'_, Arc<SessionManager>>) -> Result<ManagerSnapshot, String> {
-  #[cfg(desktop)]
-  MANAGER_UI_MOUNTED.store(true, Ordering::SeqCst);
   if let Some(error) = mgr.storage_error().await {
     return Err(error);
   }
   Ok(mgr.get_snapshot().await)
+}
+
+#[tauri::command]
+fn mark_manager_ui_painted() {
+  #[cfg(desktop)]
+  MANAGER_UI_MOUNTED.store(true, Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -1268,6 +1272,30 @@ async fn set_modal_active(
   active: bool,
 ) -> Result<(), String> {
   mgr.set_modal_active(&app, active).await
+}
+
+#[tauri::command]
+async fn focus_manager_webview(webview: tauri::Webview) -> Result<(), String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以请求焦点".to_string());
+  }
+  #[cfg(desktop)]
+  platform::focus_desktop_webview(&webview);
+  Ok(())
+}
+
+#[tauri::command]
+async fn open_muse_network_url(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  uuid: String,
+  url: Option<String>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以打开 Muse 互联链接".to_string());
+  }
+  mgr.open_muse_network_url(&app, &uuid, url).await
 }
 
 #[tauri::command]
@@ -3074,6 +3102,226 @@ async fn save_cached_media_to_downloads(
 }
 
 #[tauri::command]
+async fn save_media_url_to_downloads(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  url: String,
+  suggested_name: Option<String>,
+  mime_type: Option<String>,
+  provider_id: Option<String>,
+  account_uuid: Option<String>,
+) -> Result<String, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以保存附件".to_string());
+  }
+  mgr
+    .save_media_url_to_downloads(&app, url, suggested_name, mime_type, provider_id, account_uuid)
+    .await
+}
+
+#[cfg(desktop)]
+const DEFAULT_DESKTOP_WINDOW_WIDTH: f64 = 1360.0;
+#[cfg(desktop)]
+const DEFAULT_DESKTOP_WINDOW_HEIGHT: f64 = 860.0;
+
+#[cfg(desktop)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+struct DesktopWindowState {
+  width: f64,
+  height: f64,
+  #[serde(default)]
+  maximized: bool,
+}
+
+#[cfg(desktop)]
+fn desktop_window_state_path(app_data_dir: &std::path::Path) -> std::path::PathBuf {
+  app_data_dir.join("desktop-window-state.json")
+}
+
+#[cfg(desktop)]
+fn load_desktop_window_state(path: &std::path::Path) -> Option<DesktopWindowState> {
+  let raw = std::fs::read_to_string(path).ok()?;
+  let st: DesktopWindowState = serde_json::from_str(&raw).ok()?;
+  if !st.width.is_finite()
+    || !st.height.is_finite()
+    || !(760.0..=7680.0).contains(&st.width)
+    || !(520.0..=4320.0).contains(&st.height)
+  {
+    return None;
+  }
+  Some(st)
+}
+
+#[cfg(desktop)]
+fn save_desktop_window_state(win: &tauri::Window, path: &std::path::Path) {
+  if win.is_minimized().unwrap_or(false) || !win.is_visible().unwrap_or(true) {
+    return;
+  }
+  let maximized = win.is_maximized().unwrap_or(false);
+  let state = if maximized {
+    let prev = load_desktop_window_state(path);
+    DesktopWindowState {
+      width: prev.as_ref().map(|s| s.width).unwrap_or(DEFAULT_DESKTOP_WINDOW_WIDTH),
+      height: prev.as_ref().map(|s| s.height).unwrap_or(DEFAULT_DESKTOP_WINDOW_HEIGHT),
+      maximized: true,
+    }
+  } else {
+    let Ok(size) = win.inner_size() else {
+      return;
+    };
+    let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+    let w = (size.width as f64) / scale;
+    let h = (size.height as f64) / scale;
+    if !w.is_finite() || !h.is_finite() || w < 760.0 || h < 520.0 {
+      return;
+    }
+    DesktopWindowState {
+      width: w.round(),
+      height: h.round(),
+      maximized: false,
+    }
+  };
+  if let Some(parent) = path.parent() {
+    let _ = std::fs::create_dir_all(parent);
+  }
+  if let Ok(raw) = serde_json::to_string(&state) {
+    let _ = std::fs::write(path, raw);
+  }
+}
+
+fn cleanup_stale_dropped_attachments(app_data_dir: std::path::PathBuf) {
+  let dir = app_data_dir.join("dropped_attachments");
+  let Ok(entries) = std::fs::read_dir(&dir) else {
+    return;
+  };
+  let now = std::time::SystemTime::now();
+  let max_age = std::time::Duration::from_secs(24 * 3600);
+  for entry in entries.flatten() {
+    let Ok(meta) = entry.metadata() else {
+      continue;
+    };
+    if !meta.is_file() {
+      continue;
+    }
+    let Ok(modified) = meta.modified() else {
+      continue;
+    };
+    if now
+      .duration_since(modified)
+      .is_ok_and(|age| age > max_age)
+    {
+      let _ = std::fs::remove_file(entry.path());
+    }
+  }
+}
+
+#[tauri::command]
+async fn stage_dropped_attachment_chunk(
+  app: AppHandle,
+  webview: tauri::Webview,
+  upload_id: String,
+  file_name: String,
+  mime_type: String,
+  chunk_base64: String,
+  append: bool,
+  is_last: bool,
+) -> Result<Option<PickedLocalAttachment>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以暂存附件".to_string());
+  }
+  if upload_id.is_empty()
+    || upload_id.len() > 64
+    || !upload_id
+      .chars()
+      .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+  {
+    return Err("无效的上传标识".to_string());
+  }
+  let safe_name = std::path::Path::new(file_name.trim())
+    .file_name()
+    .and_then(|n| n.to_str())
+    .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+    .unwrap_or("video.bin")
+    .to_string();
+  let dir = app
+    .path()
+    .app_data_dir()
+    .map_err(|e| format!("获取应用数据目录失败: {e}"))?
+    .join("dropped_attachments");
+  std::fs::create_dir_all(&dir).map_err(|e| format!("创建附件暂存目录失败: {e}"))?;
+  let target_path = dir.join(format!("{upload_id}_{safe_name}"));
+  use base64::Engine as _;
+  let bytes = base64::engine::general_purpose::STANDARD
+    .decode(chunk_base64.trim())
+    .map_err(|e| format!("解码附件分片失败: {e}"))?;
+  use std::io::Write;
+  let mut file = if append {
+    std::fs::OpenOptions::new()
+      .create(true)
+      .append(true)
+      .open(&target_path)
+      .map_err(|e| format!("打开暂存附件失败: {e}"))?
+  } else {
+    std::fs::File::create(&target_path).map_err(|e| format!("创建暂存附件失败: {e}"))?
+  };
+  let cur_len = file
+    .metadata()
+    .map_err(|e| format!("读取暂存附件大小失败: {e}"))?
+    .len();
+  const MAX_STAGED_BYTES: u64 = 500 * 1024 * 1024;
+  if cur_len.saturating_add(bytes.len() as u64) > MAX_STAGED_BYTES {
+    let _ = std::fs::remove_file(&target_path);
+    return Err("拖入文件超过 500MB 上限".to_string());
+  }
+  file
+    .write_all(&bytes)
+    .map_err(|e| format!("写入暂存附件失败: {e}"))?;
+  let total_size = cur_len.saturating_add(bytes.len() as u64);
+  if !is_last {
+    return Ok(None);
+  }
+  let resolved_mime = if mime_type.trim().is_empty() {
+    "application/octet-stream".to_string()
+  } else {
+    mime_type.trim().to_string()
+  };
+  Ok(Some(PickedLocalAttachment {
+    name: safe_name,
+    mime_type: resolved_mime,
+    size: total_size,
+    is_binary: true,
+    text_content: None,
+    data_base64: None,
+    preview_data_url: None,
+    local_path: Some(target_path.to_string_lossy().to_string()),
+  }))
+}
+
+#[tauri::command]
+async fn apply_studio_workflow_from_chat(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  mut spec: serde_json::Value,
+  auto_run: bool,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以创建工作流".to_string());
+  }
+  if let Some(obj) = spec.as_object_mut() {
+    obj.insert("auto_run".to_string(), serde_json::Value::Bool(auto_run));
+  }
+  extensions::execute_studio_mcp_tool(
+    &app,
+    mgr.inner(),
+    "diehao_studio_create_workflow",
+    &spec,
+  )
+  .await
+}
+
+#[tauri::command]
 async fn sync_group_message_reply(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -3610,7 +3858,7 @@ fn try_forward_cue_callback_from_cli() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  let _ = rustls::crypto::ring::default_provider().install_default();
+  let _ = crate::platform::default_rustls_crypto_provider().install_default();
   #[cfg(desktop)]
   if try_forward_cue_callback_from_cli() {
     return;
@@ -3626,6 +3874,35 @@ pub fn run() {
     });
 
   let builder = tauri::Builder::default();
+
+  #[cfg(desktop)]
+  let builder = builder.register_uri_scheme_protocol("musespace", |_ctx, req| {
+    let raw_path = req.uri().path();
+    let token = raw_path.strip_prefix("/preview/").unwrap_or("").trim();
+    if let Some(html) = protocol_muse::lookup_muse_space_preview_html(token) {
+      tauri::http::Response::builder()
+        .status(200)
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header(
+          "Content-Security-Policy",
+          "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: data: blob:; style-src 'unsafe-inline' https: data: blob:; img-src https: data: blob:; font-src https: data: blob:; media-src https: data: blob:; connect-src https: data: blob:; frame-src 'none'; form-action 'none'; base-uri 'none';",
+        )
+        .body(html.into_bytes())
+        .unwrap_or_else(|_| {
+          tauri::http::Response::builder()
+            .status(500)
+            .body(b"preview response error".to_vec())
+            .expect("static response")
+        })
+    } else {
+      tauri::http::Response::builder()
+        .status(404)
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .body(b"Muse Space preview not found".to_vec())
+        .expect("static 404 response")
+    }
+  });
 
   #[cfg(desktop)]
   let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -3660,6 +3937,10 @@ pub fn run() {
   builder
     .setup(|app| {
       let app_data_dir = app.path().app_data_dir()?;
+      let cleanup_dir = app_data_dir.clone();
+      #[cfg(desktop)]
+      let win_state_path = desktop_window_state_path(&app_data_dir);
+      std::thread::spawn(move || cleanup_stale_dropped_attachments(cleanup_dir));
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
 
@@ -3676,14 +3957,18 @@ pub fn run() {
           Some(icon) => icon,
           None => tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?,
         };
+        let win_state_path_tray = win_state_path.clone();
         let _tray = TrayIconBuilder::with_id("main-tray")
           .icon(tray_icon)
           .menu(&tray_menu)
           .tooltip("Cekindo Lab · AI 助手账号切换器")
           .show_menu_on_left_click(false)
-          .on_menu_event(|app_handle, event| match event.id().as_ref() {
+          .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             "tray_toggle" => SessionManager::toggle_main_window(app_handle),
             "tray_quit" => {
+              if let Some(win) = app_handle.get_window("main") {
+                save_desktop_window_state(&win, &win_state_path_tray);
+              }
               QUIT_REQUESTED.store(true, Ordering::SeqCst);
               app_handle.exit(0);
             }
@@ -3706,9 +3991,20 @@ pub fn run() {
         });
         SessionManager::register_desktop_stop_shortcut(app.handle());
 
+        let saved_win_state = load_desktop_window_state(&win_state_path);
+        let init_win_w = saved_win_state
+          .as_ref()
+          .map(|s| s.width)
+          .unwrap_or(DEFAULT_DESKTOP_WINDOW_WIDTH);
+        let init_win_h = saved_win_state
+          .as_ref()
+          .map(|s| s.height)
+          .unwrap_or(DEFAULT_DESKTOP_WINDOW_HEIGHT);
+        let restore_maximized = saved_win_state.as_ref().is_some_and(|s| s.maximized);
+
         let main_window_builder = tauri::window::WindowBuilder::new(app, "main")
           .title(APP_TITLE)
-          .inner_size(1240.0, 800.0)
+          .inner_size(init_win_w, init_win_h)
           .min_inner_size(760.0, 520.0);
         #[cfg(target_os = "macos")]
         let main_window_builder = main_window_builder
@@ -3717,6 +4013,44 @@ pub fn run() {
         #[cfg(windows)]
         let main_window_builder = main_window_builder.decorations(false);
         let main_window = main_window_builder.build()?;
+        if let Some(monitor) = main_window
+          .current_monitor()
+          .ok()
+          .flatten()
+          .or_else(|| main_window.primary_monitor().ok().flatten())
+        {
+          let scale = monitor.scale_factor().max(0.5);
+          let wa = monitor.work_area();
+          let wa_w = (wa.size.width as f64) / scale;
+          let wa_h = (wa.size.height as f64) / scale;
+          if wa_w > 100.0 && wa_h > 100.0 {
+            let cur_w = main_window
+              .inner_size()
+              .ok()
+              .map(|s| (s.width as f64) / scale)
+              .unwrap_or(init_win_w);
+            let cur_h = main_window
+              .inner_size()
+              .ok()
+              .map(|s| (s.height as f64) / scale)
+              .unwrap_or(init_win_h);
+            let max_w = (wa_w - 16.0).max(wa_w.min(760.0)).min(wa_w);
+            let max_h = (wa_h - 16.0).max(wa_h.min(520.0)).min(wa_h);
+            let target_w = cur_w.min(max_w).max(1.0);
+            let target_h = cur_h.min(max_h).max(1.0);
+            let shrunk = target_w + 1.0 < cur_w || target_h + 1.0 < cur_h;
+            if shrunk {
+              let _ = main_window.set_size(tauri::LogicalSize::new(target_w, target_h));
+            }
+            let target_phys_w = (target_w * scale).round() as i32;
+            let target_phys_h = (target_h * scale).round() as i32;
+            let pos_x = wa.position.x + ((wa.size.width as i32 - target_phys_w) / 2).max(0);
+            let pos_y = wa.position.y + ((wa.size.height as i32 - target_phys_h) / 2).max(0);
+            if shrunk || cfg!(windows) {
+              let _ = main_window.set_position(tauri::PhysicalPosition::new(pos_x, pos_y));
+            }
+          }
+        }
         let initial_zoom = session_mgr.ui_zoom_factor();
         #[cfg(target_os = "macos")]
         platform::position_macos_traffic_lights(
@@ -3741,8 +4075,11 @@ pub fn run() {
               .disable_drag_drop_handler()
               .on_navigation(|url| {
                 url.as_str() == "about:blank"
+                  || url.as_str() == "about:srcdoc"
                   || url.scheme() == "tauri"
+                  || url.scheme() == "musespace"
                   || url.domain() == Some("tauri.localhost")
+                  || url.domain() == Some("musespace.localhost")
                   || (cfg!(dev) && url.host_str() == Some("localhost"))
               });
           #[cfg(windows)]
@@ -3751,7 +4088,10 @@ pub fn run() {
             if sw_mode {
               let wv_dir = win_wv_base_dir.join("manager-webview2-safe");
               let _ = std::fs::create_dir_all(&wv_dir);
-              builder.data_directory(wv_dir).additional_browser_args(&args)
+              builder
+                .data_directory(wv_dir)
+                .additional_browser_args(&args)
+                .initialization_script("window.__maamForcePerfMode = true;")
             } else {
               builder.additional_browser_args(&args)
             }
@@ -3794,18 +4134,99 @@ pub fn run() {
         let _manager_wv = main_window.add_child(
           build_manager_wv(false),
           tauri::LogicalPosition::new(0.0, 0.0),
-          tauri::LogicalSize::new(1240.0, 800.0),
+          main_window
+            .inner_size()
+            .ok()
+            .filter(|s| s.width > 0 && s.height > 0)
+            .map(|s| {
+              let sc = main_window.scale_factor().unwrap_or(1.0).max(0.5);
+              tauri::LogicalSize::new((s.width as f64) / sc, (s.height as f64) / sc)
+            })
+            .unwrap_or_else(|| tauri::LogicalSize::new(1240.0, 800.0)),
         )?;
         #[cfg(windows)]
         {
+          let sw_recreate_started = Arc::new(AtomicBool::new(win_in_sw));
+          let trigger_sw_recreate: Arc<dyn Fn() + Send + Sync> = {
+            let app_rec = app.handle().clone();
+            let mgr_rec = Arc::clone(&session_mgr);
+            let wv_base_rec = win_wv_base_dir.clone();
+            let sw_flag_rec = win_sw_flag_path.clone();
+            let gate_rec = Arc::clone(&sw_recreate_started);
+            Arc::new(move || {
+              if gate_rec.swap(true, Ordering::SeqCst) {
+                return;
+              }
+              let app_inner = app_rec.clone();
+              let mgr_inner = Arc::clone(&mgr_rec);
+              let wv_base_inner = wv_base_rec.clone();
+              let sw_flag_inner = sw_flag_rec.clone();
+              tauri::async_runtime::spawn(async move {
+                if let Some(parent) = sw_flag_inner.parent() {
+                  let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&sw_flag_inner, b"1");
+                if let Some(old_wv) = app_inner.get_webview("manager") {
+                  let _ = old_wv.close();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                let Some(win) = app_inner.get_window("main") else {
+                  return;
+                };
+                let size: tauri::Size = win
+                  .inner_size()
+                  .ok()
+                  .filter(|s| s.width > 0 && s.height > 0)
+                  .map(Into::into)
+                  .unwrap_or_else(|| tauri::LogicalSize::new(1240.0, 800.0).into());
+                let safe_dir = wv_base_inner.join("manager-webview2-safe");
+                let _ = std::fs::create_dir_all(&safe_dir);
+                let safe_args = platform::windows_manager_webview_args(true);
+                let safe_builder =
+                  tauri::webview::WebviewBuilder::new("manager", tauri::WebviewUrl::App("index.html".into()))
+                    .disable_drag_drop_handler()
+                    .data_directory(safe_dir)
+                    .additional_browser_args(&safe_args)
+                    .initialization_script("window.__maamForcePerfMode = true;")
+                    .on_navigation(|url| {
+                      url.as_str() == "about:blank"
+                        || url.as_str() == "about:srcdoc"
+                        || url.scheme() == "tauri"
+                        || url.scheme() == "musespace"
+                        || url.domain() == Some("tauri.localhost")
+                        || url.domain() == Some("musespace.localhost")
+                        || (cfg!(dev) && url.host_str() == Some("localhost"))
+                    });
+                if let Ok(new_wv) = win.add_child(
+                  safe_builder,
+                  tauri::PhysicalPosition::new(0, 0),
+                  size,
+                ) {
+                  platform::configure_windows_manager_webview_background(&new_wv);
+                  platform::lock_windows_manager_webview_zoom(&new_wv, mgr_inner.ui_zoom_factor());
+                  platform::attach_windows_manager_recovery(&new_wv, sw_flag_inner, None);
+                  mgr_inner.recompute_desktop_bounds(&app_inner).await;
+                }
+              });
+            })
+          };
+
+          platform::configure_windows_manager_webview_background(&_manager_wv);
           platform::lock_windows_manager_webview_zoom(&_manager_wv, initial_zoom);
-          platform::attach_windows_manager_recovery(&_manager_wv, win_sw_flag_path.clone());
+          platform::attach_windows_manager_recovery(
+            &_manager_wv,
+            win_sw_flag_path.clone(),
+            if win_in_sw {
+              None
+            } else {
+              Some(Arc::clone(&trigger_sw_recreate))
+            },
+          );
           let app_wd = app.handle().clone();
           let mgr_wd = Arc::clone(&session_mgr);
-          let wv_base_wd = win_wv_base_dir.clone();
-          let sw_flag_wd = win_sw_flag_path.clone();
+          let trigger_wd = Arc::clone(&trigger_sw_recreate);
           tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(12)).await;
             if MANAGER_UI_MOUNTED.load(Ordering::SeqCst) {
               return;
             }
@@ -3813,58 +4234,32 @@ pub fn run() {
             if let Some(wv) = app_wd.get_webview("manager") {
               platform::force_show_and_reload_windows_webview(&wv);
             }
-            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-            if MANAGER_UI_MOUNTED.load(Ordering::SeqCst) || win_in_sw {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            if MANAGER_UI_MOUNTED.load(Ordering::SeqCst) {
               return;
             }
-            if let Some(parent) = sw_flag_wd.parent() {
-              let _ = std::fs::create_dir_all(parent);
+            if let Some(win) = app_wd.get_window("main") {
+              if win.is_minimized().unwrap_or(false) || !win.is_visible().unwrap_or(true) {
+                return;
+              }
             }
-            let _ = std::fs::write(&sw_flag_wd, b"1");
-            if let Some(old_wv) = app_wd.get_webview("manager") {
-              let _ = old_wv.close();
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            let Some(win) = app_wd.get_window("main") else {
-              return;
-            };
-            let size: tauri::Size = win
-              .inner_size()
-              .ok()
-              .filter(|s| s.width > 0 && s.height > 0)
-              .map(Into::into)
-              .unwrap_or_else(|| tauri::LogicalSize::new(1240.0, 800.0).into());
-            let safe_dir = wv_base_wd.join("manager-webview2-safe");
-            let _ = std::fs::create_dir_all(&safe_dir);
-            let safe_args = platform::windows_manager_webview_args(true);
-            let safe_builder =
-              tauri::webview::WebviewBuilder::new("manager", tauri::WebviewUrl::App("index.html".into()))
-                .disable_drag_drop_handler()
-                .data_directory(safe_dir)
-                .additional_browser_args(&safe_args)
-                .on_navigation(|url| {
-                  url.as_str() == "about:blank"
-                    || url.scheme() == "tauri"
-                    || url.domain() == Some("tauri.localhost")
-                    || (cfg!(dev) && url.host_str() == Some("localhost"))
-                });
-            if let Ok(new_wv) = win.add_child(
-              safe_builder,
-              tauri::PhysicalPosition::new(0, 0),
-              size,
-            ) {
-              platform::lock_windows_manager_webview_zoom(&new_wv, mgr_wd.ui_zoom_factor());
-              platform::attach_windows_manager_recovery(&new_wv, sw_flag_wd);
-              mgr_wd.recompute_desktop_bounds(&app_wd).await;
-            }
+            trigger_wd();
           });
         }
         #[cfg(not(windows))]
         let _ = _manager_wv.set_zoom(initial_zoom);
 
+        platform::focus_desktop_webview(&_manager_wv);
+
+        if restore_maximized {
+          let _ = main_window.maximize();
+        }
+
         let app_for_resize = app.handle().clone();
         let mgr_for_resize = Arc::clone(&session_mgr);
         let resize_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let save_win_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let win_state_path_evt = win_state_path.clone();
         main_window.on_window_event(move |event| match event {
           tauri::WindowEvent::Resized(_)
           | tauri::WindowEvent::ScaleFactorChanged { .. } => {
@@ -3883,6 +4278,18 @@ pub fn run() {
                 mgr_inner.recompute_desktop_bounds(&app_inner).await;
               }
             });
+            let save_seq = save_win_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+            let save_seq_ref = Arc::clone(&save_win_seq);
+            let app_save = app_for_resize.clone();
+            let path_save = win_state_path_evt.clone();
+            tauri::async_runtime::spawn(async move {
+              tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+              if save_seq_ref.load(Ordering::SeqCst) == save_seq {
+                if let Some(win) = app_save.get_window("main") {
+                  save_desktop_window_state(&win, &path_save);
+                }
+              }
+            });
           }
           tauri::WindowEvent::Focused(focused) => {
             mgr_for_resize.set_main_window_focused(*focused);
@@ -3895,12 +4302,16 @@ pub fn run() {
               let app_inner = app_for_resize.clone();
               let mgr_inner = Arc::clone(&mgr_for_resize);
               tauri::async_runtime::spawn(async move {
+                mgr_inner.recompute_desktop_bounds(&app_inner).await;
                 mgr_inner.trigger_silent_sync(&app_inner, false).await;
                 mgr_inner.trigger_cloud_pull_on_resume(&app_inner, 60_000);
               });
             }
           }
           tauri::WindowEvent::CloseRequested { api, .. } => {
+            if let Some(win) = app_for_resize.get_window("main") {
+              save_desktop_window_state(&win, &win_state_path_evt);
+            }
             mgr_for_resize.trigger_telemetry_flush();
             if !QUIT_REQUESTED.load(Ordering::SeqCst) && mgr_for_resize.minimize_to_tray_enabled() {
               api.prevent_close();
@@ -3986,6 +4397,7 @@ pub fn run() {
     })
     .invoke_handler(tauri::generate_handler![
       get_manager_state,
+      mark_manager_ui_painted,
       select_provider,
       add_account,
       rename_account,
@@ -4046,6 +4458,8 @@ pub fn run() {
       pick_download_directory,
       switch_account,
       set_modal_active,
+      focus_manager_webview,
+      open_muse_network_url,
       set_ui_zoom,
       set_desktop_drawer_open,
       set_desktop_left_pane_width,
@@ -4084,6 +4498,9 @@ pub fn run() {
       load_cached_media,
       load_chat_history,
       save_cached_media_to_downloads,
+      save_media_url_to_downloads,
+      stage_dropped_attachment_chunk,
+      apply_studio_workflow_from_chat,
       sync_group_message_reply,
       clear_group_messages,
       start_group_new_topic,

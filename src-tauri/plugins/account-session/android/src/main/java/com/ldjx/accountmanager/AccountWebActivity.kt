@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.MutableContextWrapper
 import android.content.pm.PackageManager
@@ -1209,13 +1210,14 @@ class AccountWebActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AccountSessionLanguage.init(this)
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
         super.onCreate(savedInstanceState)
         AccountSessionCoordinator.attachActivity(this)
         buildNativeHierarchy()
+        val dark = isDarkUi()
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
         }
 
         onBackPressedDispatcher.addCallback(
@@ -1251,7 +1253,8 @@ class AccountWebActivity : AppCompatActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(Bundle())
+        super.onSaveInstanceState(outState)
+        outState.remove("android:viewHierarchyState")
     }
 
     override fun onResume() {
@@ -1296,9 +1299,29 @@ class AccountWebActivity : AppCompatActivity() {
         ).toInt()
     }
 
+    private fun isDarkUi(): Boolean {
+        val prefs = applicationContext.getSharedPreferences("maam_ui_prefs", Context.MODE_PRIVATE)
+        return if (prefs.contains("effective_dark")) {
+            prefs.getBoolean("effective_dark", false)
+        } else {
+            (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+    }
+
     private fun buildNativeHierarchy() {
+        val dark = isDarkUi()
+        val rootBg = Color.parseColor(if (dark) "#0F141F" else "#F7F7F7")
+        val topBarBg = Color.parseColor(if (dark) "#151B28" else "#EDEDED")
+        val titleColor = Color.parseColor(if (dark) "#F1F5F9" else "#191919")
+        val btnTextColor = Color.parseColor(if (dark) "#E2E8F0" else "#191919")
+        val popupBg = Color.parseColor(if (dark) "#0F141F" else "#FFFFFF")
+        val popupHeaderBg = Color.parseColor(if (dark) "#151B28" else "#F2F5FA")
+        val primaryTextColor = Color.parseColor(if (dark) "#F1F5F9" else "#111827")
+        val bannerBg = Color.parseColor(if (dark) "#182133" else "#FFFFFF")
+        val bannerStroke = Color.parseColor(if (dark) "#334155" else "#CBD5E1")
+
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#F7F7F7"))
+            setBackgroundColor(rootBg)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1316,7 +1339,7 @@ class AccountWebActivity : AppCompatActivity() {
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#EDEDED"))
+            setBackgroundColor(topBarBg)
             setPadding(dp(10), dp(6), dp(12), dp(6))
             minimumHeight = dp(52)
             layoutParams = LinearLayout.LayoutParams(
@@ -1328,6 +1351,13 @@ class AccountWebActivity : AppCompatActivity() {
         backBtn = Button(this).apply {
             textSize = 13f
             isAllCaps = false
+            setTextColor(btnTextColor)
+            if (dark) {
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#1E293B"))
+                    cornerRadius = dp(8).toFloat()
+                }
+            }
             setOnClickListener {
                 if (popupWebView != null) {
                     destroyPopupWebView()
@@ -1338,7 +1368,7 @@ class AccountWebActivity : AppCompatActivity() {
         }
 
         headerTitleView = TextView(this).apply {
-            setTextColor(Color.parseColor("#191919"))
+            setTextColor(titleColor)
             textSize = 15f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1353,6 +1383,13 @@ class AccountWebActivity : AppCompatActivity() {
         refreshBtn = Button(this).apply {
             textSize = 13f
             isAllCaps = false
+            setTextColor(btnTextColor)
+            if (dark) {
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#1E293B"))
+                    cornerRadius = dp(8).toFloat()
+                }
+            }
             setOnClickListener {
                 val target = popupWebView ?: mainWebView
                 if (target != null) {
@@ -1400,7 +1437,7 @@ class AccountWebActivity : AppCompatActivity() {
         popupOverlayRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(popupBg)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1410,7 +1447,7 @@ class AccountWebActivity : AppCompatActivity() {
         val popupHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#F2F5FA"))
+            setBackgroundColor(popupHeaderBg)
             setPadding(dp(12), dp(6), dp(10), dp(6))
             minimumHeight = dp(48)
             layoutParams = LinearLayout.LayoutParams(
@@ -1421,7 +1458,7 @@ class AccountWebActivity : AppCompatActivity() {
 
         popupDomainLabel = TextView(this).apply {
             text = ""
-            setTextColor(Color.parseColor("#111827"))
+            setTextColor(primaryTextColor)
             textSize = 13f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1435,6 +1472,7 @@ class AccountWebActivity : AppCompatActivity() {
         closePopupBtn = Button(this).apply {
             textSize = 12f
             isAllCaps = false
+            setTextColor(btnTextColor)
             setOnClickListener {
                 destroyPopupWebView()
             }
@@ -1461,9 +1499,9 @@ class AccountWebActivity : AppCompatActivity() {
             setPadding(dp(12), dp(8), dp(8), dp(8))
             elevation = dp(6).toFloat()
             background = GradientDrawable().apply {
-                setColor(Color.WHITE)
+                setColor(bannerBg)
                 cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), Color.parseColor("#CBD5E1"))
+                setStroke(dp(1), bannerStroke)
             }
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1476,7 +1514,7 @@ class AccountWebActivity : AppCompatActivity() {
 
         downloadBannerText = TextView(this).apply {
             text = ""
-            setTextColor(Color.parseColor("#111827"))
+            setTextColor(primaryTextColor)
             textSize = 12.5f
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -1569,6 +1607,9 @@ class AccountWebActivity : AppCompatActivity() {
     private fun supportsMultiProfile(): Boolean =
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
+    private fun supportsPageParking(): Boolean =
+        supportsMultiProfile() && Build.VERSION.SDK_INT < 35
+
     private fun buildVaultUrls(spec: AndroidAccountSessionSpec): List<String> {
         val urls = ArrayList<String>(1 + spec.allowedHosts.size)
         urls.add(spec.entryUrl)
@@ -1591,7 +1632,8 @@ class AccountWebActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     fun bindSessionSpec(spec: AndroidAccountSessionSpec) {
         val hasMultiProfile = supportsMultiProfile()
-        releaseSessionViews(keepPage = hasMultiProfile)
+        val canPark = supportsPageParking()
+        releaseSessionViews(keepPage = canPark)
         if (!spec.proxyUrl.isNullOrBlank()) RecentAccountPages.discardAll()
 
         currentSpec = spec
@@ -1605,16 +1647,25 @@ class AccountWebActivity : AppCompatActivity() {
         headerTitleView.text = AccountSessionLanguage.text("正在核验会话…", "Verifying session…")
         loadingView.visibility = View.VISIBLE
 
-        val cached = if (hasMultiProfile) RecentAccountPages.take(this, spec) else null
+        val cached = if (canPark) RecentAccountPages.take(this, spec) else null
         var wv: WebView? = cached
         try {
-            val created = wv ?: WebView(MutableContextWrapper(applicationContext))
+            val created = wv ?: if (canPark) {
+                WebView(MutableContextWrapper(applicationContext))
+            } else {
+                WebView(this)
+            }
             wv = created
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching {
+                    created.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                }
+            }
             if (hasMultiProfile) {
                 if (cached == null) WebViewCompat.setProfile(created, spec.uuid)
                 val actualProfile = WebViewCompat.getProfile(created).name
                 if (actualProfile != spec.uuid) {
-                    created.destroy()
+                    runCatching { created.destroy() }
                     AccountSessionCoordinator.emitSessionFailed(
                         spec.switchSeq,
                         spec.viewInstanceId,
@@ -1629,7 +1680,7 @@ class AccountWebActivity : AppCompatActivity() {
                 }
             }
 
-            (created.context as MutableContextWrapper).baseContext = this
+            (created.context as? MutableContextWrapper)?.baseContext = this
             created.visibility = View.INVISIBLE
             created.isFocusable = false
             created.isFocusableInTouchMode = false
@@ -1650,7 +1701,7 @@ class AccountWebActivity : AppCompatActivity() {
                     mainLoadFailed = false
                     committedAuthority = null
                     spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
-                        view.evaluateJavascript(tzScript, null)
+                        runCatching { view.evaluateJavascript(tzScript, null) }
                     }
                 }
 
@@ -1715,10 +1766,10 @@ class AccountWebActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (!ownsMainView(view, spec)) return
-                    view.evaluateJavascript(BLOB_DOWNLOAD_INIT_SCRIPT, null)
+                    runCatching { view.evaluateJavascript(BLOB_DOWNLOAD_INIT_SCRIPT, null) }
                     snapshotLegacyVaultIfNeeded(spec, url)
                     spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
-                        view.evaluateJavascript(bridgeJs, null)
+                        runCatching { view.evaluateJavascript(bridgeJs, null) }
                     }
                     val runnable = identityProbeRunnable
                     if (runnable != null && mainInputEnabled &&
@@ -1732,6 +1783,9 @@ class AccountWebActivity : AppCompatActivity() {
 
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     if (view === mainWebView && currentSpec === spec) {
+                        runCatching { mainWebContainer.removeView(view) }
+                        runCatching { view.destroy() }
+                        mainWebView = null
                         AccountSessionCoordinator.emitSessionFailed(
                             spec.switchSeq,
                             spec.viewInstanceId,
@@ -1740,7 +1794,7 @@ class AccountWebActivity : AppCompatActivity() {
                                 "Account page was reclaimed by the system. Please reopen.",
                             ),
                         )
-                        closeAndFinishFromManager()
+                        closeAndFinishFromManager(keepPage = false)
                     }
                     return true
                 }
@@ -2134,16 +2188,19 @@ class AccountWebActivity : AppCompatActivity() {
                     return
                 }
                 val popup = popupWebView
-                popup?.evaluateJavascript(probeScript) { raw ->
-                    if (identityProbeRunnable !== this || popup !== popupWebView ||
-                        !AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) return@evaluateJavascript
-                    parseProbeOutput(raw)?.let { parsed ->
-                        if (parsed.typed.isNotEmpty()) {
-                            capturedIdentityHint = parsed.typed
+                runCatching {
+                    popup?.evaluateJavascript(probeScript) { raw ->
+                        if (identityProbeRunnable !== this || popup !== popupWebView ||
+                            !AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) return@evaluateJavascript
+                        parseProbeOutput(raw)?.let { parsed ->
+                            if (parsed.typed.isNotEmpty()) {
+                                capturedIdentityHint = parsed.typed
+                            }
                         }
                     }
                 }
-                mainWebView?.evaluateJavascript(probeScript) { raw ->
+                runCatching {
+                    mainWebView?.evaluateJavascript(probeScript) { raw ->
                     if (identityProbeRunnable !== this ||
                         !AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) return@evaluateJavascript
                     val parsed = parseProbeOutput(raw)
@@ -2182,6 +2239,7 @@ class AccountWebActivity : AppCompatActivity() {
                             probeAwaitingConfirm = false
                         }
                     }
+                }
                 }
                 uiHandler.postDelayed(this, 4500L)
             }
@@ -2270,7 +2328,7 @@ class AccountWebActivity : AppCompatActivity() {
         val spec = currentSpec
         val view = mainWebView
         snapshotLegacyVaultIfNeeded(spec, view?.url)
-        val retain = keepPage && supportsMultiProfile() && spec?.proxyUrl.isNullOrBlank() && mainInputEnabled &&
+        val retain = keepPage && supportsPageParking() && spec?.proxyUrl.isNullOrBlank() && mainInputEnabled &&
             popupWebView == null && committedAuthority != null &&
             view?.url?.let(Uri::parse)?.encodedAuthority == committedAuthority
         activeSessionGeneration.incrementAndGet()
@@ -2291,6 +2349,7 @@ class AccountWebActivity : AppCompatActivity() {
         view.removeJavascriptInterface(ANDROID_DOWNLOAD_BRIDGE_NAME)
         view.removeJavascriptInterface("__diehaoDesktop")
         if (retain && spec != null) {
+            runCatching { view.stopLoading() }
             view.visibility = View.INVISIBLE
             view.clearFocus()
             view.setOnTouchListener(null)
@@ -2298,7 +2357,11 @@ class AccountWebActivity : AppCompatActivity() {
             view.webChromeClient = null
             RecentAccountPages.park(view, spec)
         } else {
-            view.destroy()
+            runCatching { view.stopLoading() }
+            runCatching { view.onPause() }
+            runCatching { view.webChromeClient = null }
+            runCatching { view.webViewClient = WebViewClient() }
+            runCatching { view.destroy() }
         }
     }
 

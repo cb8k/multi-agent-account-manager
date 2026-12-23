@@ -34,7 +34,7 @@ pub async fn verify_remote_control_sync_access(
   #[cfg(not(has_local_extensions))]
   {
     let _ = (app, sync_url);
-    Err("开源版与自建同步服务不支持远程指令控制电脑，仅支持同步账号、Cookie、代理池与聊天记录".to_string())
+    Err("当前同步服务暂不支持远程指令控制电脑，仅支持同步账号、Cookie、代理池与聊天记录".to_string())
   }
 }
 
@@ -152,6 +152,23 @@ pub async fn sync_restored_local_gateway(
   #[cfg(not(all(has_local_extensions, desktop)))]
   {
     let _ = (app, mgr, enabled);
+  }
+}
+
+pub async fn execute_studio_mcp_tool(
+  app: &tauri::AppHandle,
+  mgr: &std::sync::Arc<crate::session_manager::SessionManager>,
+  tool_name: &str,
+  args: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+  #[cfg(has_local_extensions)]
+  {
+    local::studio::commands::execute_studio_tool(app, mgr, tool_name, args).await
+  }
+  #[cfg(not(has_local_extensions))]
+  {
+    let _ = (app, mgr, tool_name, args);
+    Err("当前版本未启用创意工作台扩展".to_string())
   }
 }
 

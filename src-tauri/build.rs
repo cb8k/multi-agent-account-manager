@@ -1,5 +1,6 @@
 const APP_COMMANDS: &[&str] = &[
   "get_manager_state",
+  "mark_manager_ui_painted",
   "select_provider",
   "add_account",
   "rename_account",
@@ -60,6 +61,8 @@ const APP_COMMANDS: &[&str] = &[
   "pick_download_directory",
   "switch_account",
   "set_modal_active",
+  "focus_manager_webview",
+  "open_muse_network_url",
   "set_ui_zoom",
   "set_desktop_drawer_open",
   "set_desktop_left_pane_width",
@@ -98,6 +101,9 @@ const APP_COMMANDS: &[&str] = &[
   "load_cached_media",
   "load_chat_history",
   "save_cached_media_to_downloads",
+  "save_media_url_to_downloads",
+  "stage_dropped_attachment_chunk",
+  "apply_studio_workflow_from_chat",
   "sync_group_message_reply",
   "clear_group_messages",
   "start_group_new_topic",
@@ -225,6 +231,12 @@ fn inject_local_build_env() {
 
 fn main() {
   inject_local_build_env();
+  if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    if matches!(arch.as_str(), "aarch64" | "x86_64") {
+      println!("cargo:rustc-link-arg=-Wl,-z,max-page-size=16384");
+    }
+  }
   if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
     let out_dir = std::env::var("OUT_DIR").expect("missing OUT_DIR");
     let target = std::env::var("TARGET").expect("missing TARGET");
