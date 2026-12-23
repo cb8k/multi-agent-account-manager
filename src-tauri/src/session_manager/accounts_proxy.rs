@@ -1,5 +1,15 @@
 use super::*;
 
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct DeferredWindowsCookieImport {
+  pub clear_hosts: Vec<String>,
+  pub specs: Vec<platform::ImportedCookieSpec>,
+  pub saved_at_ms: u64,
+}
+
+pub(super) const DEFERRED_WINDOWS_COOKIES_FILE: &str = ".deferred-sync-cookies.json";
+
 impl SessionManager {
   pub async fn select_provider(
     self: &Arc<Self>,
@@ -210,6 +220,7 @@ impl SessionManager {
         provider_id: provider_id.clone(),
         uuid: uuid.clone(),
         alias,
+        account_email: None,
         created_at_ms: now_ms(),
         auto_alias,
         proxy_url,
@@ -720,6 +731,9 @@ impl SessionManager {
       .ok_or_else(|| "未找到匹配的账号记录".to_string())?;
     let mut updated = locked.store.accounts[index].clone();
     if !alias.is_empty() {
+      if updated.account_email.is_none() {
+        updated.account_email = crate::storage::normalize_account_email(&updated.alias);
+      }
       updated.alias = alias.to_string();
       updated.auto_alias = false;
     }
@@ -1365,17 +1379,27 @@ impl SessionManager {
     } else {
       Vec::new()
     };
-    let provider_id =
-      ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
-    let pid_str = provider_id.as_str().to_string();
+    let trimmed_provider = raw_provider.trim();
+    let (pid_str, target_url): (String, Option<String>) =
+      if trimmed_provider.is_empty() || trimmed_provider.eq_ignore_ascii_case("generic") {
+        ("muse".to_string(), None)
+      } else {
+        let provider_id =
+          ProviderId::parse(trimmed_provider).ok_or_else(|| "无效的服务标识".to_string())?;
+        let entry_url = resolve_provider(&provider_id)
+          .map(|spec| spec.info.entry_url)
+          .filter(|u| !u.trim().is_empty());
+        (provider_id.as_str().to_string(), entry_url)
+      };
     let sem = Arc::new(tokio::sync::Semaphore::new(12));
     let mut tasks = Vec::with_capacity(proxies.len());
     for proxy in proxies {
       let resolved = platform::resolve_proxy_url_template(&proxy, &pid_str, "probe000", Some("probe"));
       let permit_sem = Arc::clone(&sem);
+      let target_owned = target_url.clone();
       tasks.push(tokio::spawn(async move {
         let _permit = permit_sem.acquire_owned().await;
-        match platform::test_proxy_node_latency(&resolved).await {
+        match platform::test_proxy_node_for_target(&resolved, target_owned.as_deref()).await {
           Ok(res) => ProxyPoolNodeTestResult {
             node_id: None,
             proxy,
@@ -1406,6 +1430,7 @@ impl SessionManager {
         &sub_nodes,
         bypass_tun,
         effective_ipv6,
+        target_url.as_deref(),
       )
       .await?;
       for (node_id, label, outcome) in sub_res {
@@ -1881,6 +1906,19 @@ impl SessionManager {
     key: &AccountKey,
     label_prefix: &str,
   ) -> Result<Option<(PathBuf, Uuid, tauri::Webview, Option<tokio::sync::OwnedSemaphorePermit>)>, String> {
+    self
+      .resolve_or_create_windows_cookie_webview_inner(app, key, label_prefix, true)
+      .await
+  }
+
+  #[cfg(windows)]
+  async fn resolve_or_create_windows_cookie_webview_inner(
+    &self,
+    app: &AppHandle,
+    key: &AccountKey,
+    label_prefix: &str,
+    allow_cold_spawn: bool,
+  ) -> Result<Option<(PathBuf, Uuid, tauri::Webview, Option<tokio::sync::OwnedSemaphorePermit>)>, String> {
     let uuid = Uuid::parse_str(&key.uuid).map_err(|_| "账号资料标识无效".to_string())?;
     let (profile_dir, existing, proxy) = {
       let locked = self.inner.lock().await;
@@ -1889,7 +1927,7 @@ impl SessionManager {
         .warm_pool
         .get(key)
         .and_then(|entry| app.get_webview(&entry.webview_label));
-      let proxy_opt = if existing_wv.is_some() {
+      let proxy_opt = if existing_wv.is_some() || !allow_cold_spawn {
         None
       } else {
         let account = locked
@@ -1906,7 +1944,7 @@ impl SessionManager {
     if let Some(webview) = existing {
       return Ok(Some((profile_dir, uuid, webview, None)));
     }
-    if !profile_dir.is_dir() {
+    if !allow_cold_spawn || !profile_dir.is_dir() {
       return Ok(None);
     }
 
@@ -1975,8 +2013,21 @@ impl SessionManager {
     key: &AccountKey,
     allowed_hosts: Vec<String>,
   ) -> Result<Vec<platform::ImportedCookieSpec>, String> {
+    self
+      .read_windows_cookie_specs_for_hosts_with_spawn(app, key, allowed_hosts, true)
+      .await
+  }
+
+  #[cfg(windows)]
+  pub(super) async fn read_windows_cookie_specs_for_hosts_with_spawn(
+    &self,
+    app: &AppHandle,
+    key: &AccountKey,
+    allowed_hosts: Vec<String>,
+    allow_cold_spawn: bool,
+  ) -> Result<Vec<platform::ImportedCookieSpec>, String> {
     let Some((profile_dir, uuid, webview, permit)) = self
-      .resolve_or_create_windows_cookie_webview(app, key, "sync-cookie")
+      .resolve_or_create_windows_cookie_webview_inner(app, key, "sync-cookie", allow_cold_spawn)
       .await?
     else {
       return Ok(Vec::new());
@@ -1993,6 +2044,126 @@ impl SessionManager {
     }
     drop(permit);
     result
+  }
+
+  #[cfg_attr(not(windows), allow(dead_code))]
+  pub(super) fn save_deferred_windows_cookies(
+    profile_dir: &Path,
+    specs: &[platform::ImportedCookieSpec],
+    clear_hosts: &[String],
+  ) -> Result<(), String> {
+    if specs.is_empty() {
+      return Ok(());
+    }
+    std::fs::create_dir_all(profile_dir)
+      .map_err(|e| format!("创建账号缓存目录失败: {e}"))?;
+    let payload = DeferredWindowsCookieImport {
+      clear_hosts: clear_hosts.to_vec(),
+      specs: specs.to_vec(),
+      saved_at_ms: now_ms(),
+    };
+    let json = serde_json::to_vec(&payload)
+      .map_err(|e| format!("序列化延迟 Cookie 缓存失败: {e}"))?;
+    let dest = profile_dir.join(DEFERRED_WINDOWS_COOKIES_FILE);
+    let tmp = profile_dir.join(format!("{DEFERRED_WINDOWS_COOKIES_FILE}.tmp"));
+    std::fs::write(&tmp, &json)
+      .map_err(|e| format!("写入延迟 Cookie 缓存失败: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+      let _ = std::fs::remove_file(&tmp);
+      return Err(format!("落盘延迟 Cookie 缓存失败: {e}"));
+    }
+    Ok(())
+  }
+
+  #[cfg_attr(not(windows), allow(dead_code))]
+  pub(super) fn load_deferred_windows_cookies(
+    profile_dir: &Path,
+  ) -> Option<DeferredWindowsCookieImport> {
+    let path = profile_dir.join(DEFERRED_WINDOWS_COOKIES_FILE);
+    let raw = std::fs::read(&path).ok()?;
+    let parsed = serde_json::from_slice::<DeferredWindowsCookieImport>(&raw).ok()?;
+    (!parsed.specs.is_empty()).then_some(parsed)
+  }
+
+  pub(super) fn clear_deferred_windows_cookies(profile_dir: &Path) {
+    let _ = std::fs::remove_file(profile_dir.join(DEFERRED_WINDOWS_COOKIES_FILE));
+  }
+
+  #[cfg_attr(not(windows), allow(dead_code))]
+  pub(super) fn build_cookie_header_for_hosts(
+    specs: &[platform::ImportedCookieSpec],
+    cookie_hosts: &[String],
+  ) -> String {
+    let hosts: Vec<String> = cookie_hosts
+      .iter()
+      .map(|h| h.trim().trim_start_matches('.').to_ascii_lowercase())
+      .filter(|h| !h.is_empty())
+      .collect();
+    let filtered = specs
+      .iter()
+      .filter(|c| {
+        if c.name.trim().is_empty() {
+          return false;
+        }
+        if hosts.is_empty() {
+          return true;
+        }
+        let d = c.domain.trim().trim_start_matches('.').to_ascii_lowercase();
+        hosts.iter().any(|h| d == *h || d.ends_with(&format!(".{h}")))
+      })
+      .map(|c| format!("{}={}", c.name.trim(), c.value))
+      .collect::<Vec<_>>()
+      .join("; ");
+    if !filtered.trim().is_empty() {
+      return filtered;
+    }
+    specs
+      .iter()
+      .filter(|c| !c.name.trim().is_empty())
+      .map(|c| format!("{}={}", c.name.trim(), c.value))
+      .collect::<Vec<_>>()
+      .join("; ")
+  }
+
+  #[cfg(windows)]
+  pub(super) async fn flush_deferred_windows_cookies_to_webview(
+    &self,
+    key: &AccountKey,
+    profile_dir: &Path,
+    webview: &tauri::Webview,
+  ) {
+    let Some(deferred) = Self::load_deferred_windows_cookies(profile_dir) else {
+      return;
+    };
+    match platform::write_windows_cookie_specs(webview, &deferred.specs, &deferred.clear_hosts).await {
+      Ok(()) => {
+        Self::clear_deferred_windows_cookies(profile_dir);
+        let base_key = base_account_key(key);
+        let key_str = format!("{}:{}", base_key.provider_id.as_str(), base_key.uuid);
+        {
+          let mut sc = self
+            .sync_cookie_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+          sc.insert(key_str, deferred.specs.clone());
+        }
+        let cookie_hosts = resolve_provider(&key.provider_id)
+          .map(|s| s.cookie_hosts())
+          .unwrap_or_default();
+        let seeded_header = Self::build_cookie_header_for_hosts(&deferred.specs, &cookie_hosts);
+        if !seeded_header.is_empty() {
+          if let Ok(mut cache) = self.windows_protocol_cookie_cache.lock() {
+            cache.insert(base_key, (seeded_header, now_ms()));
+          }
+        }
+      }
+      Err(err) => {
+        eprintln!(
+          "[sync-deferred-cookie] flush failed {:?} {}: {}",
+          key.provider_id, key.uuid, err
+        );
+      }
+    }
   }
 
   pub(super) async fn write_imported_cookies_to_store(
@@ -2117,6 +2288,7 @@ impl SessionManager {
         let _ = wv.close();
       }
       if apply_res.is_ok() {
+        Self::clear_deferred_windows_cookies(profile_dir);
         let seeded_header = specs
           .iter()
           .filter(|c| !c.name.trim().is_empty())
@@ -2422,6 +2594,7 @@ impl SessionManager {
       provider_id: provider_id.clone(),
       uuid: uuid.clone(),
     };
+    self.invalidate_sync_cookie_cache(&key);
     if provider_id.is_cue() {
       self.stop_cue_realtime_listener(&uuid);
       self.clear_pending_cue_login(&uuid);
@@ -2536,6 +2709,7 @@ impl SessionManager {
       }
     };
 
+    Self::clear_deferred_windows_cookies(&profile_dir_for_dot);
     if provider_id.is_dot() {
       crate::protocol_dot::clear_oauth_credentials(&profile_dir_for_dot);
     }
