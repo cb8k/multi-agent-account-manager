@@ -290,6 +290,9 @@ export interface LocalGatewayConfig {
   port: number;
   allowLan: boolean;
   apiKey: string;
+  mediaEnabled?: boolean;
+  minAccountIntervalSecs?: number;
+  errorCooldownSecs?: number;
   pools: LocalGatewayPool[];
 }
 
@@ -300,6 +303,10 @@ export interface LocalGatewayStatus {
   port: number;
   allowLan: boolean;
   apiKey: string;
+  mediaEnabled?: boolean;
+  minAccountIntervalSecs?: number;
+  errorCooldownSecs?: number;
+  coolingAccounts?: number;
   baseUrl: string;
   lanUrls: string[];
   activePools: number;
@@ -438,6 +445,7 @@ export interface AccountRecord {
   providerId: ProviderId;
   uuid: string;
   alias: string;
+  accountEmail?: string | null;
   createdAtMs: number;
   autoAlias: boolean;
   proxyUrl: string | null;
@@ -773,6 +781,7 @@ export interface CloudAccountDevicesResponse {
 
 export interface ProLicenseStatusSnapshot {
   enforced: boolean;
+  showProUi?: boolean;
   active: boolean;
   mode: "licensed" | "preview" | "locked" | string;
   deviceId: string;
@@ -896,6 +905,12 @@ export interface SponsorItem {
   id: string;
   name: string;
   logoUrl: string;
+  bannerUrl?: string;
+  posterUrl?: string;
+  sidebarImageUrl?: string;
+  mobileBannerUrl?: string;
+  desktopBannerUrl?: string;
+  bannerTone?: "default" | "blue" | "emerald" | "amber" | string;
   category: string;
   tagline: string;
   perks: string[];
@@ -911,6 +926,7 @@ export interface SponsorItem {
   ctaText: string;
   linkUrl: string;
   weight: number;
+  durationSec?: number;
   enabled: boolean;
   visibility?: "admin_only" | "public" | string;
   startAtMs: number;
@@ -921,6 +937,10 @@ export interface SponsorsPayload {
   enabled: boolean;
   visibility?: "off" | "admin_only" | "public" | string;
   previewMode?: boolean;
+  bannerDismissible?: boolean;
+  sidebarLayout?: "carousel" | "dual" | string;
+  carouselIntervalSec?: number;
+  carouselOrder?: "weight" | "manual" | string;
   entryText: string;
   entryBadge: string;
   title: string;
