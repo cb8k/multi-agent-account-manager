@@ -1817,6 +1817,38 @@ pub struct RelayOutboundSpec {
 pub struct ChainedAccountSpec {
   pub account_uuid: String,
   pub landing_url: String,
+  pub relay_override: Option<RelayOutboundSpec>,
+}
+
+pub fn parse_manual_relay_outbound(raw: &str, tag: &str) -> Result<(Value, String), String> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() {
+    return Err("前置线路代理地址不能为空".to_string());
+  }
+  if let Some(node) = parse_uri_line(trimmed) {
+    let mut ob = match node.outbound {
+      Value::Object(map) => map,
+      _ => return Err("前置线路节点配置无效".to_string()),
+    };
+    sanitize_singbox_outbound(&mut ob);
+    ob.insert("tag".to_string(), json!(tag));
+    return Ok((Value::Object(ob), node.name));
+  }
+  let ob = build_manual_proxy_outbound(trimmed, tag, None, None)?;
+  Ok((ob, trimmed.to_string()))
+}
+
+pub fn normalize_manual_relay_input(raw: &str) -> Result<String, String> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() {
+    return Err("前置线路代理地址不能为空".to_string());
+  }
+  if parse_uri_line(trimmed).is_some() {
+    return Ok(trimmed.to_string());
+  }
+  let parsed = crate::platform::parse_account_proxy(trimmed)?
+    .ok_or_else(|| "前置线路代理地址无效".to_string())?;
+  Ok(crate::platform::format_account_proxy(&parsed))
 }
 
 pub fn build_manual_proxy_outbound(
@@ -1899,7 +1931,7 @@ pub fn resolve_relay_outbound(
         });
       }
       if let Some(manual_raw) = pref_id.strip_prefix("manual:") {
-        if let Ok(ob) = build_manual_proxy_outbound(manual_raw, "out_relay", None, None) {
+        if let Ok((ob, _)) = parse_manual_relay_outbound(manual_raw, "out_relay") {
           return Some(RelayOutboundSpec {
             outbound: ob,
             bypass_tun: bypass,
@@ -1917,11 +1949,11 @@ pub fn resolve_relay_outbound(
       });
     }
     if let Some(first_proxy) = pool.proxies.first() {
-      if let Ok(ob) = build_manual_proxy_outbound(first_proxy, "out_relay", None, None) {
+      if let Ok((ob, label)) = parse_manual_relay_outbound(first_proxy, "out_relay") {
         return Some(RelayOutboundSpec {
           outbound: ob,
           bypass_tun: bypass,
-          label: format!("{} / {}", pool.name, first_proxy),
+          label: format!("{} / {}", pool.name, label),
         });
       }
     }
@@ -1933,11 +1965,11 @@ pub fn resolve_relay_outbound(
     .as_deref()
     .map(str::trim)
     .filter(|s| !s.is_empty())?;
-  let ob = build_manual_proxy_outbound(manual, "out_relay", None, None).ok()?;
+  let (ob, label) = parse_manual_relay_outbound(manual, "out_relay").ok()?;
   Some(RelayOutboundSpec {
     outbound: ob,
     bypass_tun: relay.bypass_tun,
-    label: manual.to_string(),
+    label,
   })
 }
 
@@ -2035,28 +2067,50 @@ pub fn build_singbox_config_full(
         "outbound": "out_relay",
       }));
     }
+  }
 
-    for (idx, (port, spec)) in chained.iter().enumerate() {
-      let in_tag = format!("in_chain_{idx}");
-      let out_tag = format!("out_chain_{idx}");
-      if let Ok(mut ob_val) =
-        build_manual_proxy_outbound(&spec.landing_url, &out_tag, Some("out_relay"), None)
-      {
-        if let Some(map) = ob_val.as_object_mut() {
-          apply_outbound_domain_resolver(map, dns_tag, domain_strategy);
+  for (idx, (port, spec)) in chained.iter().enumerate() {
+    let detour_tag = if let Some(ref override_spec) = spec.relay_override {
+      let relay_tag = format!("out_relay_chain_{idx}");
+      let mut r_ob = match override_spec.outbound.clone() {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+      };
+      sanitize_singbox_outbound(&mut r_ob);
+      r_ob.insert("tag".to_string(), json!(relay_tag));
+      apply_outbound_domain_resolver(&mut r_ob, dns_tag, domain_strategy);
+      if override_spec.bypass_tun {
+        if let Some(iface) = bypass_iface {
+          r_ob.insert("bind_interface".to_string(), json!(iface));
+          any_bypass = true;
         }
-        inbounds.push(json!({
-          "type": "mixed",
-          "tag": in_tag,
-          "listen": "127.0.0.1",
-          "listen_port": port,
-        }));
-        outbounds.push(ob_val);
-        rules.push(json!({
-          "inbound": [in_tag],
-          "outbound": out_tag,
-        }));
       }
+      outbounds.push(Value::Object(r_ob));
+      relay_tag
+    } else if relay.is_some() {
+      "out_relay".to_string()
+    } else {
+      continue;
+    };
+    let in_tag = format!("in_chain_{idx}");
+    let out_tag = format!("out_chain_{idx}");
+    if let Ok(mut ob_val) =
+      build_manual_proxy_outbound(&spec.landing_url, &out_tag, Some(&detour_tag), None)
+    {
+      if let Some(map) = ob_val.as_object_mut() {
+        apply_outbound_domain_resolver(map, dns_tag, domain_strategy);
+      }
+      inbounds.push(json!({
+        "type": "mixed",
+        "tag": in_tag,
+        "listen": "127.0.0.1",
+        "listen_port": port,
+      }));
+      outbounds.push(ob_val);
+      rules.push(json!({
+        "inbound": [in_tag],
+        "outbound": out_tag,
+      }));
     }
   }
 
@@ -2170,6 +2224,23 @@ pub fn build_singbox_test_config(
   root
 }
 
+pub fn parse_manual_singbox_node(raw_line: &str) -> Option<SubscriptionNode> {
+  let trimmed = raw_line.trim();
+  let low = trimmed.to_ascii_lowercase();
+  if low.starts_with("http://")
+    || low.starts_with("https://")
+    || low.starts_with("socks://")
+    || low.starts_with("socks5://")
+    || low.starts_with("socks5h://")
+  {
+    return None;
+  }
+  let mut node = parse_uri_line(trimmed)?;
+  node.id = format!("manual:{trimmed}");
+  node.enabled = true;
+  Some(node)
+}
+
 pub fn collect_active_pool_nodes_for_accounts<'a>(
   pool: &'a ProxyPool,
   accounts: &[crate::storage::AccountRecord],
@@ -2199,6 +2270,59 @@ pub fn collect_active_pool_nodes_for_accounts<'a>(
     }
     if node.enabled && !pinned_ids.contains(node.id.as_str()) {
       selected.push(node);
+    }
+  }
+  selected
+}
+
+pub fn collect_active_pool_nodes_owned(
+  pool: &ProxyPool,
+  accounts: &[crate::storage::AccountRecord],
+) -> Vec<SubscriptionNode> {
+  #[cfg(desktop)]
+  const MAX_ACTIVE_NODES_PER_POOL: usize = 64;
+  #[cfg(not(desktop))]
+  const MAX_ACTIVE_NODES_PER_POOL: usize = 24;
+
+  let pinned_ids: std::collections::HashSet<&str> = accounts
+    .iter()
+    .filter(|a| a.proxy_pool_id.as_deref() == Some(pool.id.as_str()))
+    .filter_map(|a| a.proxy_pool_node_id.as_deref())
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .collect();
+
+  let manual_nodes: Vec<SubscriptionNode> = pool
+    .proxies
+    .iter()
+    .filter_map(|p| parse_manual_singbox_node(p))
+    .collect();
+
+  let mut selected: Vec<SubscriptionNode> = Vec::new();
+  for node in &manual_nodes {
+    if pinned_ids.contains(node.id.as_str()) {
+      selected.push(node.clone());
+    }
+  }
+  for node in &pool.subscription_nodes {
+    if node.enabled && pinned_ids.contains(node.id.as_str()) {
+      selected.push(node.clone());
+    }
+  }
+  for node in manual_nodes {
+    if selected.len() >= MAX_ACTIVE_NODES_PER_POOL {
+      break;
+    }
+    if !pinned_ids.contains(node.id.as_str()) {
+      selected.push(node);
+    }
+  }
+  for node in &pool.subscription_nodes {
+    if selected.len() >= MAX_ACTIVE_NODES_PER_POOL {
+      break;
+    }
+    if node.enabled && !pinned_ids.contains(node.id.as_str()) {
+      selected.push(node.clone());
     }
   }
   selected
@@ -2822,6 +2946,8 @@ mod desktop_runtime {
       use std::os::windows::process::CommandExt;
       const CREATE_NO_WINDOW: u32 = 0x0800_0000;
       let script = r#"
+        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+        $OutputEncoding = [System.Text.Encoding]::UTF8
         $routes = Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -in @('0.0.0.0/0', '0.0.0.0/1', '128.0.0.0/1') } | Sort-Object { $_.RouteMetric + $_.InterfaceMetric }
         $adapters = @{}
         Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object { $adapters[$_.ifIndex] = $_ }
@@ -2878,51 +3004,82 @@ mod desktop_runtime {
     let _sync_guard = SYNC_LOCK.lock().await;
     SHUTDOWN_REQUESTED.store(false, Ordering::Relaxed);
 
+    let owned_pool_nodes: Vec<(String, Vec<SubscriptionNode>, bool)> = pools
+      .iter()
+      .map(|pool| {
+        (
+          pool.id.clone(),
+          collect_active_pool_nodes_owned(pool, accounts),
+          pool.bypass_tun,
+        )
+      })
+      .collect();
     let mut flat_items: Vec<(String, &SubscriptionNode, bool)> = Vec::new();
-    for pool in pools {
-      for node in collect_active_pool_nodes_for_accounts(pool, accounts) {
-        flat_items.push((pool.id.clone(), node, pool.bypass_tun));
+    for (pool_id, nodes, bypass_tun) in &owned_pool_nodes {
+      for node in nodes {
+        flat_items.push((pool_id.clone(), node, *bypass_tun));
       }
     }
 
     let relay_spec = resolve_relay_outbound(relay, pools);
-    let chained_specs: Vec<ChainedAccountSpec> = if relay_spec.is_some() {
-      accounts
-        .iter()
-        .filter(|a| a.proxy_pool_id.is_none() && a.proxy_via_relay)
-        .filter_map(|a| {
-          let raw = a.proxy_url.as_deref()?.trim();
-          if raw.is_empty() {
-            return None;
+    let chained_specs: Vec<ChainedAccountSpec> = accounts
+      .iter()
+      .filter(|a| a.proxy_pool_id.is_none() && a.proxy_via_relay)
+      .filter_map(|a| {
+        let raw = a.proxy_url.as_deref()?.trim();
+        if raw.is_empty() {
+          return None;
+        }
+        let resolved = crate::platform::resolve_proxy_url_template_with_session(
+          raw,
+          a.provider_id.as_str(),
+          &a.uuid,
+          Some(&a.alias),
+          a.proxy_session_nonce.as_deref(),
+          false,
+        );
+        if build_manual_proxy_outbound(&resolved, "check", Some("out_relay"), None).is_err() {
+          return None;
+        }
+        let relay_override = match a
+          .proxy_relay_url
+          .as_deref()
+          .map(str::trim)
+          .filter(|s| !s.is_empty())
+        {
+          Some(custom_relay) => {
+            let (ob, label) = parse_manual_relay_outbound(custom_relay, "out_relay").ok()?;
+            Some(RelayOutboundSpec {
+              outbound: ob,
+              bypass_tun: relay.bypass_tun,
+              label,
+            })
           }
-          let resolved = crate::platform::resolve_proxy_url_template_with_session(
-            raw,
-            a.provider_id.as_str(),
-            &a.uuid,
-            Some(&a.alias),
-            a.proxy_session_nonce.as_deref(),
-            false,
-          );
-          if build_manual_proxy_outbound(&resolved, "check", Some("out_relay"), None).is_err() {
-            return None;
+          None => {
+            if relay_spec.is_none() {
+              return None;
+            }
+            None
           }
-          Some(ChainedAccountSpec {
-            account_uuid: a.uuid.clone(),
-            landing_url: resolved,
-          })
+        };
+        Some(ChainedAccountSpec {
+          account_uuid: a.uuid.clone(),
+          landing_url: resolved,
+          relay_override,
         })
-        .collect()
-    } else {
-      Vec::new()
-    };
+      })
+      .collect();
 
-    if flat_items.is_empty() && relay_spec.is_none() {
+    if flat_items.is_empty() && relay_spec.is_none() && chained_specs.is_empty() {
       shutdown_all();
       return Ok(());
     }
 
     let any_bypass = flat_items.iter().any(|(_, _, bypass)| *bypass)
-      || relay_spec.as_ref().is_some_and(|r| r.bypass_tun);
+      || relay_spec.as_ref().is_some_and(|r| r.bypass_tun)
+      || chained_specs
+        .iter()
+        .any(|cs| cs.relay_override.as_ref().is_some_and(|r| r.bypass_tun));
     let bypass_iface = if any_bypass {
       detect_physical_bypass_interface()
     } else {
@@ -2950,13 +3107,19 @@ mod desktop_runtime {
       hasher.update(b"|");
       hasher.update(rs.outbound.to_string().as_bytes());
       hasher.update(b"\n");
-      for cs in &chained_specs {
-        hasher.update(b"CHAIN|");
-        hasher.update(cs.account_uuid.as_bytes());
+    }
+    for cs in &chained_specs {
+      hasher.update(b"CHAIN|");
+      hasher.update(cs.account_uuid.as_bytes());
+      hasher.update(b"|");
+      hasher.update(cs.landing_url.as_bytes());
+      if let Some(ref ov) = cs.relay_override {
+        hasher.update(b"|OV|");
+        hasher.update(if ov.bypass_tun { b"1" } else { b"0" });
         hasher.update(b"|");
-        hasher.update(cs.landing_url.as_bytes());
-        hasher.update(b"\n");
+        hasher.update(ov.outbound.to_string().as_bytes());
       }
+      hasher.update(b"\n");
     }
     let next_hash = format!("{:x}", hasher.finalize());
 
@@ -2997,7 +3160,7 @@ mod desktop_runtime {
           .into_iter()
           .map(|i| active_items[i].clone())
           .collect();
-        if active_items.is_empty() && relay_spec.is_none() {
+        if active_items.is_empty() && relay_spec.is_none() && chained_specs.is_empty() {
           shutdown_all();
           let skipped_lock =
             POOL_SKIPPED_NODES.get_or_init(|| std::sync::RwLock::new(HashMap::new()));
@@ -3176,6 +3339,7 @@ mod desktop_runtime {
     let chain_spec = ChainedAccountSpec {
       account_uuid: "probe".to_string(),
       landing_url: landing_url.to_string(),
+      relay_override: None,
     };
     let chained = [(port, &chain_spec)];
     let cfg_json = build_singbox_config_full(
@@ -4054,6 +4218,7 @@ default            192.168.1.1        UGScIg                en0
     let chain = ChainedAccountSpec {
       account_uuid: "11111111-1111-4111-8111-111111111111".to_string(),
       landing_url: "socks5://user1:pass1@1.2.3.4:1080".to_string(),
+      relay_override: None,
     };
     let cfg = build_singbox_config_full(
       &[],
@@ -4115,10 +4280,13 @@ default            192.168.1.1        UGScIg                en0
       uuid: "u_45".to_string(),
       alias: "A45".to_string(),
       account_email: None,
+      group_name: None,
       created_at_ms: 0,
       auto_alias: false,
       proxy_url: None,
       proxy_via_relay: false,
+      proxy_relay_url: None,
+      proxy_skip_system_proxy: false,
       proxy_pool_id: Some("pool_1".to_string()),
       proxy_pool_node_id: Some("node_45".to_string()),
       proxy_session_nonce: None,
@@ -4134,10 +4302,22 @@ default            192.168.1.1        UGScIg                en0
       lightweight_chat: false,
       cue_agents: Vec::new(),
       active_cue_agent_uid: None,
+      video_quota_cooldown_until_ms: None,
     };
     let picked = super::collect_active_pool_nodes_for_accounts(&pool, &[acc]);
     assert_eq!(picked.len(), 50);
     assert!(picked.iter().any(|n| n.id == "node_45"));
     assert_eq!(picked[0].id, "node_45");
+  }
+
+  #[test]
+  fn parse_manual_singbox_node_uses_manual_id_prefix() {
+    let uri = "vless://11111111-1111-4111-8111-111111111111@1.2.3.4:443?encryption=none&security=tls#US-Test";
+    let node = super::parse_manual_singbox_node(uri).expect("should parse vless uri");
+    assert_eq!(node.id, format!("manual:{uri}"));
+    assert!(node.enabled);
+    assert_eq!(node.protocol, "vless");
+    assert!(super::parse_manual_singbox_node("http://127.0.0.1:7890").is_none());
+    assert!(super::parse_manual_singbox_node("socks5://127.0.0.1:1080").is_none());
   }
 }
