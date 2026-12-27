@@ -159,14 +159,17 @@ object CekindoPersistentNotification {
         val pending = counts?.optInt("pending") ?: 0
         val running = counts?.optInt("running") ?: 0
         // Live Updates：仅有待确认/进行中时请求 promoted ongoing（常驻总览不硬套）。
-        // compileSdk 已是 36，无需升级；One UI Now Bar 仍受三星白名单 gate，
-        // 靠开发者选项「Live notifications for all apps」。
-        // shortcut: Now Bar 靠开发者选项, 三星开放第三方或换机时再评估; 实机未验证。
-        val liveNotification = if (
+        // setRequestPromotedOngoing/setShortCriticalText 是 API 37 符号，
+        // compileSdk pin 36 编译期不存在，故反射调用：API 37+ 设备生效，
+        // API 36 及以下反射失败被吞、降级为普通计数通知（功能不删）。
+        // One UI Now Bar 仍受三星白名单 gate，靠开发者选项
+        // 「Live notifications for all apps」。
+        // shortcut: promoted 走反射, compileSdk 升 37 后改直调; Now Bar 靠开发者选项, 实机未验证。
+        val liveNotification: Notification? = if (
             Build.VERSION.SDK_INT >= 36 && (pending > 0 || running > 0) && !muted
         ) {
             runCatching {
-                Notification.Builder(context, CHANNEL_ID)
+                val builder = Notification.Builder(context, CHANNEL_ID)
                     .setSmallIcon(context.applicationInfo.icon)
                     .setContentTitle(title)
                     .setContentText(text)
@@ -176,10 +179,20 @@ object CekindoPersistentNotification {
                     .setShowWhen(false)
                     .setVisibility(Notification.VISIBILITY_PUBLIC)
                     .setContentIntent(contentIntent)
-                    .setRequestPromotedOngoing(true)
-                    .setShortCriticalText(
-                        if (pending > 0) "${pending}待确认" else "${running}进行中"
-                    )
+                runCatching {
+                    Notification.Builder::class.java
+                        .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                        .invoke(builder, true)
+                }
+                runCatching {
+                    Notification.Builder::class.java
+                        .getMethod("setShortCriticalText", String::class.java)
+                        .invoke(
+                            builder,
+                            if (pending > 0) "${pending}待确认" else "${running}进行中",
+                        )
+                }
+                builder
                     .addAction(
                         Notification.Action.Builder(
                             Icon.createWithResource(context, context.applicationInfo.icon),
