@@ -1808,6 +1808,94 @@ async fn set_persistent_notification(
   Ok(serde_json::json!({ "enabled": enabled }))
 }
 
+/// Cekindo Lab 看板锁态：Android 走 KeyguardManager；其它平台无锁屏通道。
+#[tauri::command]
+async fn get_board_lock_state(
+  app: AppHandle,
+  webview: tauri::Webview,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可查询看板锁态".to_string());
+  }
+  #[cfg(target_os = "android")]
+  {
+    crate::platform::mobile::get_board_lock_state(&app).await
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    let _ = &app;
+    Ok(serde_json::json!({
+      "supported": false,
+      "locked": false,
+      "secure": false,
+      "muteUntilMs": 0,
+      "openBoardRequested": false,
+    }))
+  }
+}
+
+/// 锁屏敏感动作验证：Android 锁态走系统 BiometricPrompt/设备凭据，不自建密码；
+/// 非 Android 或未锁屏时视为已在可信会话内。
+#[tauri::command]
+async fn authenticate_board_action(
+  app: AppHandle,
+  webview: tauri::Webview,
+  reason: String,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可发起看板验证".to_string());
+  }
+  #[cfg(target_os = "android")]
+  {
+    crate::platform::mobile::authenticate_board_action(&app, reason).await
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    let _ = (&app, &reason);
+    Ok(serde_json::json!({ "authenticated": true, "method": "trusted-session" }))
+  }
+}
+
+#[tauri::command]
+async fn set_board_mute(
+  app: AppHandle,
+  webview: tauri::Webview,
+  mute_until_ms: u64,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可修改看板静音".to_string());
+  }
+  #[cfg(target_os = "android")]
+  {
+    crate::platform::mobile::set_board_mute(&app, mute_until_ms).await?;
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    let _ = (&app, mute_until_ms);
+  }
+  Ok(serde_json::json!({ "muteUntilMs": mute_until_ms }))
+}
+
+/// 解锁后看板退场：任务退回桌面，不跳进应用。
+#[tauri::command]
+async fn board_move_to_back(
+  app: AppHandle,
+  webview: tauri::Webview,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可退场看板".to_string());
+  }
+  #[cfg(target_os = "android")]
+  {
+    crate::platform::mobile::board_move_to_back(&app).await?;
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    let _ = &app;
+  }
+  Ok(serde_json::json!({ "moved": true }))
+}
+
 #[tauri::command]
 async fn set_user_avatar(
   app: AppHandle,
@@ -1847,6 +1935,7 @@ async fn update_app_settings(
   global_shortcut: String,
   auto_approve: Option<bool>,
   isolate_same_proxy_keep_alive: Option<bool>,
+  shared_ip_warning_enabled: Option<bool>,
   max_warm_desktop_views: Option<u8>,
   idle_reclaim_mins: Option<u16>,
   silent_sync_interval_mins: Option<u16>,
@@ -1883,6 +1972,7 @@ async fn update_app_settings(
       &global_shortcut,
       auto_approve,
       isolate_same_proxy_keep_alive,
+      shared_ip_warning_enabled,
       max_warm_desktop_views,
       idle_reclaim_mins,
       silent_sync_interval_mins,
@@ -4218,6 +4308,8 @@ pub fn run() {
           toggle: toggle_item,
           quit: quit_item,
         });
+        #[cfg(target_os = "macos")]
+        platform::disable_macos_app_nap();
         SessionManager::register_desktop_stop_shortcut(app.handle());
 
         let saved_win_state = load_desktop_window_state(&win_state_path);
@@ -4825,6 +4917,10 @@ pub fn run() {
       delete_quota_source,
       refresh_quota_sources,
       set_persistent_notification,
+      get_board_lock_state,
+      authenticate_board_action,
+      set_board_mute,
+      board_move_to_back,
     ])
     .build(tauri::generate_context!())
     .expect("error while building tauri application")
