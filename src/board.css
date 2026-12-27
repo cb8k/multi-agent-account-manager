@@ -1,0 +1,425 @@
+/* Cekindo Lab 看板：固定深色磨砂（不做换壁纸入口，Otto 明确）。
+   GPT UI 基准：缩小时钟、状态胶囊、成员筛选、五项任务、额度、快捷操作。 */
+
+.board-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 4000;
+  display: none;
+  color: #f2f0ff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.board-shell {
+  height: 100%;
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: calc(env(safe-area-inset-top, 0px) + 14px) 18px
+    calc(env(safe-area-inset-bottom, 0px) + 18px);
+  background:
+    radial-gradient(120% 60% at 50% -10%, rgba(124, 108, 255, 0.35), transparent 60%),
+    radial-gradient(90% 50% at 85% 110%, rgba(45, 212, 191, 0.18), transparent 60%),
+    linear-gradient(180deg, rgba(22, 21, 41, 0.92), rgba(13, 12, 26, 0.96));
+  backdrop-filter: blur(24px) saturate(1.2);
+  -webkit-backdrop-filter: blur(24px) saturate(1.2);
+}
+
+.board-statusbar {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  opacity: 0.75;
+  letter-spacing: 0.04em;
+}
+
+.board-clock-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.board-clock {
+  font-size: 44px;
+  font-weight: 200;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+
+.board-date {
+  font-size: 15px;
+  opacity: 0.85;
+}
+
+.board-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 14px 0 10px;
+}
+
+.board-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.board-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.board-notice {
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(124, 108, 255, 0.22);
+  border: 1px solid rgba(167, 155, 255, 0.4);
+  font-size: 13px;
+}
+
+.board-warn {
+  color: #fbbf24;
+}
+
+.board-pager {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+
+.board-pager::-webkit-scrollbar {
+  display: none;
+}
+
+.board-page {
+  flex: 0 0 100%;
+  scroll-snap-align: start;
+  min-width: 0;
+  box-sizing: border-box;
+  padding-right: 2px;
+}
+
+.board-status-row,
+.board-chip-row {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 8px;
+}
+
+.board-status-row::-webkit-scrollbar,
+.board-chip-row::-webkit-scrollbar {
+  display: none;
+}
+
+.board-status-chip,
+.board-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.07);
+  color: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.board-status-chip.active,
+.board-chip.active {
+  background: rgba(124, 108, 255, 0.45);
+  border-color: rgba(167, 155, 255, 0.8);
+}
+
+.board-dot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+
+.board-dot.status-pending { background: #fbbf24; }
+.board-dot.status-error { background: #fb7185; }
+.board-dot.status-running { background: #38bdf8; }
+.board-dot.status-done { background: #34d399; }
+.board-dot.presence-online { background: #34d399; }
+.board-dot.presence-warn { background: #fb7185; }
+.board-dot.presence-unknown { background: #94a3b8; }
+
+.board-task-list,
+.board-member-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.board-task,
+.board-member {
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.board-task-main {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  background: none;
+  border: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.board-member {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.board-task-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.board-task-title {
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.board-member-provider {
+  font-size: 12px;
+  font-weight: 400;
+  opacity: 0.7;
+}
+
+.board-task-meta {
+  font-size: 13px;
+  opacity: 0.88;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.board-task-source {
+  font-size: 12px;
+  opacity: 0.55;
+}
+
+.board-task-entry {
+  flex: 0 0 auto;
+  font-size: 13px;
+  opacity: 0.8;
+}
+
+.board-steps {
+  padding: 2px 14px 12px 33px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.board-step {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  opacity: 0.92;
+}
+
+.board-step-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(167, 155, 255, 0.9);
+  transform: translateY(-1px);
+}
+
+.board-step-time {
+  margin-left: auto;
+  font-size: 12px;
+  opacity: 0.55;
+}
+
+.board-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.board-action-btn {
+  padding: 8px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.09);
+  color: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.board-action-btn.primary {
+  background: rgba(52, 211, 153, 0.28);
+  border-color: rgba(52, 211, 153, 0.65);
+}
+
+.board-action-btn.danger {
+  background: rgba(251, 113, 133, 0.25);
+  border-color: rgba(251, 113, 133, 0.65);
+}
+
+.board-action-btn:disabled {
+  opacity: 0.5;
+}
+
+.board-more,
+.board-link {
+  background: none;
+  border: none;
+  color: #a79bff;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 8px 2px;
+}
+
+.board-empty {
+  padding: 22px 14px;
+  text-align: center;
+  opacity: 0.7;
+  font-size: 14px;
+}
+
+.board-hint {
+  font-size: 12px;
+  opacity: 0.65;
+  padding: 6px 2px;
+}
+
+.board-section-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 16px 0 8px;
+}
+
+.board-quota {
+  margin-top: 6px;
+  padding: 4px 14px 12px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.board-quota.monitoring {
+  border-color: rgba(167, 155, 255, 0.55);
+}
+
+.board-quota .board-section-title {
+  margin-top: 10px;
+}
+
+.board-quota-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  font-size: 13px;
+}
+
+.board-quota-name {
+  flex: 0 0 92px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.board-quota-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.board-quota-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #7c6cff, #2dd4bf);
+}
+
+.board-quota-text {
+  flex: 0 0 auto;
+  opacity: 0.9;
+}
+
+.board-page-dots {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 0 4px;
+}
+
+.board-page-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: none;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.3);
+  cursor: pointer;
+}
+
+.board-page-dot.active {
+  background: #f2f0ff;
+}
+
+.board-quick-actions {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.board-quick-actions button {
+  padding: 12px 6px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.board-quick-actions button.active {
+  background: rgba(124, 108, 255, 0.45);
+  border-color: rgba(167, 155, 255, 0.8);
+}
+
+@media (min-width: 760px) {
+  .board-shell {
+    padding-left: max(18px, calc(50% - 340px));
+    padding-right: max(18px, calc(50% - 340px));
+  }
+}

@@ -124,6 +124,12 @@ pub enum MobileSessionEvent {
     raw_json: String,
     approved_by_user: bool,
   },
+  #[serde(rename_all = "camelCase")]
+  BypassNetworkChanged {
+    network_handle: String,
+    #[serde(default)]
+    vpn_active: bool,
+  },
 }
 
 #[cfg(mobile)]
@@ -167,6 +173,61 @@ pub async fn update_widget_data(
   bridge
     .0
     .run_mobile_plugin_async::<serde_json::Value>("updateWidgetData", payload)
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Cekindo Lab 看板：查询 Android 锁屏状态（KeyguardManager）。
+#[cfg(target_os = "android")]
+pub async fn get_board_lock_state(app: &AppHandle) -> Result<serde_json::Value, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>("getLockState", serde_json::json!({}))
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Cekindo Lab 看板：锁屏敏感动作（审批/重新执行）走系统 BiometricPrompt 验证。
+#[cfg(target_os = "android")]
+pub async fn authenticate_board_action(
+  app: &AppHandle,
+  reason: String,
+) -> Result<serde_json::Value, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>(
+      "authenticateBoardAction",
+      serde_json::json!({ "reason": reason }),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Cekindo Lab 看板：临时静音同步到常驻通知（原生 prefs）。
+#[cfg(target_os = "android")]
+pub async fn set_board_mute(app: &AppHandle, mute_until_ms: u64) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>(
+      "setBoardMute",
+      serde_json::json!({ "muteUntilMs": mute_until_ms }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Cekindo Lab 看板：解锁退场/锁态返回时把任务退回桌面，不跳进应用。
+#[cfg(target_os = "android")]
+pub async fn board_move_to_back(app: &AppHandle) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>("boardMoveToBack", serde_json::json!({}))
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
@@ -417,6 +478,43 @@ pub async fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String>
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone)]
+pub struct AndroidBypassNetworkInfo {
+  pub vpn_active: bool,
+  pub network_handle: u64,
+  pub interface_name: String,
+}
+
+#[cfg(target_os = "android")]
+pub async fn get_bypass_network(app: &AppHandle) -> Result<AndroidBypassNetworkInfo, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  let resp: serde_json::Value = bridge
+    .0
+    .run_mobile_plugin_async("getBypassNetwork", serde_json::json!({}))
+    .await
+    .map_err(|e| e.to_string())?;
+  let vpn_active = resp
+    .get("vpnActive")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false);
+  let network_handle = resp
+    .get("networkHandle")
+    .and_then(|v| v.as_str())
+    .and_then(|s| s.trim().parse::<u64>().ok())
+    .unwrap_or(0);
+  let interface_name = resp
+    .get("interfaceName")
+    .and_then(|v| v.as_str())
+    .unwrap_or("")
+    .to_string();
+  Ok(AndroidBypassNetworkInfo {
+    vpn_active,
+    network_handle,
+    interface_name,
+  })
 }
 
 #[cfg(target_os = "android")]

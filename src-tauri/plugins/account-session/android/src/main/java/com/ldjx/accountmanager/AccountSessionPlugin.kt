@@ -1,6 +1,7 @@
 package com.ldjx.accountmanager
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -9,9 +10,16 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.http.SslError
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.Message
 import android.os.PersistableBundle
 import android.os.SystemClock
@@ -113,6 +121,16 @@ class UpdateWidgetDataArgs {
 @InvokeArg
 class UiThemeArgs {
     var dark: Boolean = false
+}
+
+@InvokeArg
+class BoardAuthenticateArgs {
+    var reason: String = ""
+}
+
+@InvokeArg
+class BoardMuteArgs {
+    var muteUntilMs: Long = 0
 }
 
 @InvokeArg
@@ -308,6 +326,9 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Volatile
     private var backCallbackInstalled: Boolean = false
+    private var bypassCallbackRegistered: Boolean = false
+    @Volatile
+    private var lastBypassNetworkHandle: String = "0"
 
     @Volatile
     private var lastImeVisible: Boolean? = null
@@ -464,9 +485,22 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     override fun load(webView: WebView) {
+        // Cekindo Lab 锁屏看板：主 Activity 可盖在 keyguard 之上，前端锁态门控
+        // 只渲染看板只读层（src/board.ts），敏感动作走系统验证。
+        // shortcut: 冷启动点通知时 load 在 Activity 创建后执行, showWhenLocked
+        // 是否及时盖上锁屏需 One UI 实机验证; 不亮屏(不设 turnScreenOn)。
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                activity.setShowWhenLocked(true)
+            } else {
+                @Suppress("DEPRECATION")
+                activity.window?.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+            }
+        }
         if (backCallbackInstalled) return
         val compActivity = activity as? ComponentActivity ?: return
         backCallbackInstalled = true
+        registerBypassNetworkCallback(activity.applicationContext)
         activity.runOnUiThread {
             if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -572,6 +606,122 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         } catch (t: Throwable) {
             invoke.reject(t.message ?: "更新桌面组件失败")
         }
+    }
+
+    private fun keyguardManager(): KeyguardManager? =
+        activity.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+
+    /** 看板锁态：前端轮询做门控（锁态只露看板、解锁退场）。 */
+    @Command
+    fun getLockState(invoke: Invoke) {
+        try {
+            val keyguard = keyguardManager()
+            val openBoardRequested =
+                activity.intent?.getBooleanExtra(CekindoBoardIntents.EXTRA_OPEN_BOARD, false)
+                    ?: false
+            if (openBoardRequested) {
+                // 只报一次，避免轮询反复开看板。
+                activity.intent?.removeExtra(CekindoBoardIntents.EXTRA_OPEN_BOARD)
+            }
+            val ret = JSObject().apply {
+                put("supported", true)
+                // 查不到锁态按锁态处理（默认拒绝）。
+                put("locked", keyguard?.isKeyguardLocked ?: true)
+                put("secure", keyguard?.isDeviceSecure ?: false)
+                put("muteUntilMs", CekindoWidgetStore.muteUntilMs(activity))
+                put("openBoardRequested", openBoardRequested)
+            }
+            invoke.resolve(ret)
+        } catch (t: Throwable) {
+            invoke.reject(t.message ?: "查询锁屏状态失败")
+        }
+    }
+
+    /**
+     * 锁屏敏感动作（快捷审批/异常重新执行）系统验证：框架 BiometricPrompt
+     * （BIOMETRIC_STRONG 或设备凭据），不自建密码。未锁屏直接放行；
+     * 设备无锁屏凭据时拒绝（锁态下不该出现，但默认拒绝）。
+     */
+    @Command
+    fun authenticateBoardAction(invoke: Invoke) {
+        val reason = invoke.parseArgs(BoardAuthenticateArgs::class.java).reason
+        val keyguard = keyguardManager()
+        if (keyguard?.isKeyguardLocked != true) {
+            invoke.resolve(JSObject().apply {
+                put("authenticated", true)
+                put("method", "unlocked")
+            })
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            invoke.reject("系统版本过低，无法在锁屏验证，请解锁后操作")
+            return
+        }
+        activity.runOnUiThread {
+            try {
+                val builder = BiometricPrompt.Builder(activity)
+                    .setTitle(AccountSessionLanguage.text("确认操作", "Confirm action"))
+                    .setSubtitle(reason.ifBlank {
+                        AccountSessionLanguage.text("Cekindo Lab 看板", "Cekindo Lab board")
+                    })
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    builder.setAllowedAuthenticators(
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    builder.setDeviceCredentialAllowed(true)
+                }
+                builder.build().authenticate(
+                    CancellationSignal(),
+                    activity.mainExecutor,
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(
+                            result: BiometricPrompt.AuthenticationResult?
+                        ) {
+                            invoke.resolve(JSObject().apply {
+                                put("authenticated", true)
+                                put("method", "biometric-or-credential")
+                            })
+                        }
+
+                        override fun onAuthenticationError(
+                            errorCode: Int,
+                            errString: CharSequence?
+                        ) {
+                            invoke.reject(
+                                errString?.toString()
+                                    ?: AccountSessionLanguage.text("验证取消", "Authentication cancelled")
+                            )
+                        }
+                    }
+                )
+            } catch (t: Throwable) {
+                invoke.reject(t.message ?: "无法启动系统验证")
+            }
+        }
+    }
+
+    @Command
+    fun setBoardMute(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(BoardMuteArgs::class.java)
+            CekindoWidgetStore.setMuteUntilMs(activity, args.muteUntilMs)
+            CekindoPersistentNotification.refresh(activity.applicationContext)
+            invoke.resolve(JSObject())
+        } catch (t: Throwable) {
+            invoke.reject(t.message ?: "设置静音失败")
+        }
+    }
+
+    /** 解锁后看板退场/锁态返回：任务退回桌面，不跳进应用、不拦解锁。 */
+    @Command
+    fun boardMoveToBack(invoke: Invoke) {
+        activity.runOnUiThread {
+            runCatching { activity.moveTaskToBack(true) }
+        }
+        invoke.resolve(JSObject())
     }
 
     @Command
@@ -1521,6 +1671,93 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                 )
             }
         }
+    }
+
+    private fun resolvePhysicalBypassNetwork(context: Context): JSObject {
+        val result = JSObject().apply {
+            put("vpnActive", false)
+            put("networkHandle", "0")
+            put("interfaceName", "")
+        }
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return result
+        var vpnActive = false
+        var bestNetwork: Network? = null
+        var bestScore = -1
+        var bestIface = ""
+        val networks = runCatching { cm.allNetworks }.getOrNull().orEmpty()
+        for (net in networks) {
+            val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull() ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                vpnActive = true
+                continue
+            }
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) {
+                continue
+            }
+            val validatedBonus = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 100 else 0
+            val transportScore = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 30
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 25
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 15
+                else -> 5
+            }
+            val score = validatedBonus + transportScore
+            if (score > bestScore) {
+                bestScore = score
+                bestNetwork = net
+                bestIface = runCatching { cm.getLinkProperties(net)?.interfaceName.orEmpty() }.getOrDefault("")
+            }
+        }
+        val handleStr = if (bestNetwork != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            java.lang.Long.toUnsignedString(bestNetwork.networkHandle)
+        } else {
+            "0"
+        }
+        result.put("vpnActive", vpnActive)
+        result.put("networkHandle", handleStr)
+        result.put("interfaceName", bestIface)
+        return result
+    }
+
+    private fun registerBypassNetworkCallback(context: Context) {
+        if (bypassCallbackRegistered || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        bypassCallbackRegistered = true
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val notifyUpdate = {
+            runCatching {
+                val info = resolvePhysicalBypassNetwork(context)
+                val nextHandle = info.getString("networkHandle") ?: "0"
+                val vpnActive = info.getBoolean("vpnActive", false)
+                if (nextHandle != lastBypassNetworkHandle) {
+                    lastBypassNetworkHandle = nextHandle
+                    AccountSessionCoordinator.emitBypassNetworkChanged(nextHandle, vpnActive)
+                }
+            }
+        }
+        runCatching {
+            cm.registerNetworkCallback(req, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) { notifyUpdate() }
+                override fun onLost(network: Network) { notifyUpdate() }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { notifyUpdate() }
+            })
+        }
+    }
+
+    @Command
+    fun getBypassNetwork(invoke: Invoke) {
+        runCatching {
+            val info = resolvePhysicalBypassNetwork(activity.applicationContext)
+            lastBypassNetworkHandle = info.getString("networkHandle") ?: "0"
+            info
+        }.onSuccess { invoke.resolve(it) }
+            .onFailure { invoke.reject(it.message ?: "getBypassNetwork failed") }
     }
 
     @Command

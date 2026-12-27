@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-authenticate-board-action"
+description = "Enables the authenticate_board_action command without any pre-configured scope."
+commands.allow = ["authenticate_board_action"]
+
+[[permission]]
+identifier = "deny-authenticate-board-action"
+description = "Denies the authenticate_board_action command without any pre-configured scope."
+commands.deny = ["authenticate_board_action"]

@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 锁屏看板敏感动作走系统 BiometricPrompt 验证 -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- Android 16 Live Updates（有待确认/进行中时 promoted ongoing） -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -74,6 +78,15 @@
                 <data android:scheme="cuedev" />
             </intent-filter>
         </activity>
+
+        <!-- 看板通知「静音 1 小时」动作（只写 prefs，不做审批） -->
+        <receiver
+            android:name="com.ldjx.accountmanager.CekindoBoardMuteReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.ldjx.accountmanager.action.BOARD_MUTE_ONE_HOUR" />
+            </intent-filter>
+        </receiver>
 
         <!-- Cekindo Lab 桌面/锁屏组件组（Y8K）：随插件 AAR 进包，gen/android 生成时保留 -->
         <receiver

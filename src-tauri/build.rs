@@ -198,6 +198,10 @@ const APP_COMMANDS: &[&str] = &[
   "delete_quota_source",
   "refresh_quota_sources",
   "set_persistent_notification",
+  "get_board_lock_state",
+  "authenticate_board_action",
+  "set_board_mute",
+  "board_move_to_back",
 ];
 
 fn inject_local_build_env() {

@@ -23,12 +23,26 @@ pub struct WidgetLine {
   pub failed: bool,
 }
 
+/// 看板四态计数（与前端 src/board.ts 聚合口径一致：任务卡 + 群/单聊消息，
+/// 已完成只算近 24 小时；账号页运行时异常不在 store 里，不计入通知计数）。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardCounts {
+  pub pending: u32,
+  pub error: u32,
+  pub running: u32,
+  pub done: u32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WidgetPayload {
   pub updated_at_ms: u64,
   pub notification_title: String,
   pub notification_text: String,
+  pub board_counts: BoardCounts,
+  /// 通知展开时显示的前几项任务（待确认/异常/进行中优先）。
+  pub board_lines: Vec<WidgetLine>,
   pub king_label: String,
   pub king_percent: Option<u8>,
   pub member_avg_percent: Option<u8>,
@@ -317,6 +331,245 @@ fn task_progress(store: &AccountsStoreFile) -> (u32, u32, String) {
   (done, total, format!("群任务 {done}/{total}"))
 }
 
+const DONE_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoardStatus {
+  Pending,
+  Error,
+  Running,
+  Done,
+}
+
+impl BoardStatus {
+  fn label(self) -> &'static str {
+    match self {
+      BoardStatus::Pending => "待确认",
+      BoardStatus::Error => "异常",
+      BoardStatus::Running => "进行中",
+      BoardStatus::Done => "已完成",
+    }
+  }
+  fn rank(self) -> u8 {
+    match self {
+      BoardStatus::Pending => 0,
+      BoardStatus::Error => 1,
+      BoardStatus::Running => 2,
+      BoardStatus::Done => 3,
+    }
+  }
+}
+
+struct BoardItem {
+  status: BoardStatus,
+  name: String,
+  line: String,
+  updated_at_ms: u64,
+  dedupe_key: Option<String>,
+}
+
+fn message_board_item(
+  message: &GroupChatMessage,
+  task_text: Option<&str>,
+  now_ms: u64,
+) -> Option<BoardItem> {
+  if message.role == "user" {
+    return None;
+  }
+  let status = match message.status {
+    GroupReplyStatus::WaitingApproval => BoardStatus::Pending,
+    GroupReplyStatus::Error | GroupReplyStatus::NeedsAuth => BoardStatus::Error,
+    GroupReplyStatus::Queued | GroupReplyStatus::Sending | GroupReplyStatus::Streaming => {
+      BoardStatus::Running
+    }
+    GroupReplyStatus::Done => {
+      if now_ms != u64::MAX && now_ms.saturating_sub(message.created_at_ms) > DONE_WINDOW_MS {
+        return None;
+      }
+      BoardStatus::Done
+    }
+  };
+  let title = task_text
+    .map(|text| summarize_one_line(text, 30))
+    .filter(|text| !text.is_empty())
+    .or_else(|| {
+      message
+        .pending_approval
+        .as_ref()
+        .map(|approval| summarize_one_line(&approval.summary, 30))
+        .filter(|text| !text.is_empty())
+    })
+    .unwrap_or_else(|| summarize_one_line(&message.content, 30));
+  let detail = match status {
+    BoardStatus::Pending => message
+      .pending_approval
+      .as_ref()
+      .map(|approval| summarize_one_line(&approval.summary, 30))
+      .filter(|text| !text.is_empty())
+      .unwrap_or_else(|| "等你确认".to_string()),
+    BoardStatus::Error => {
+      if message.status == GroupReplyStatus::NeedsAuth {
+        "需重新登录".to_string()
+      } else {
+        message
+          .error
+          .as_deref()
+          .map(|error| summarize_one_line(error, 30))
+          .filter(|text| !text.is_empty())
+          .unwrap_or_else(|| "执行出错".to_string())
+      }
+    }
+    BoardStatus::Running => message
+      .stage_label
+      .as_deref()
+      .map(|stage| summarize_one_line(stage, 30))
+      .filter(|text| !text.is_empty())
+      .unwrap_or_else(|| "执行中".to_string()),
+    BoardStatus::Done => summarize_one_line(&message.content, 30),
+  };
+  let member = if message.sender_name.trim().is_empty() {
+    "成员".to_string()
+  } else {
+    message.sender_name.clone()
+  };
+  let dedupe_key = if status == BoardStatus::Error {
+    let sender = message
+      .sender
+      .as_ref()
+      .map(|key| format!("{}:{}", key.provider_id.as_str(), key.uuid))
+      .unwrap_or_default();
+    Some(format!("{sender}|{}", detail.chars().take(60).collect::<String>()))
+  } else {
+    None
+  };
+  Some(BoardItem {
+    status,
+    name: member,
+    line: if title.is_empty() {
+      detail
+    } else {
+      format!("{title} · {detail}")
+    },
+    updated_at_ms: message.created_at_ms,
+    dedupe_key,
+  })
+}
+
+/// 看板聚合（通知/组件用）：口径与前端 board.ts 一致，任务卡与同根消息去重，
+/// 异常按成员+错误文本去重。now_ms=0（设置页预览）时已完成窗口按无过期处理。
+fn board_items(store: &AccountsStoreFile, now_ms: u64) -> Vec<BoardItem> {
+  let effective_now = if now_ms == 0 { u64::MAX } else { now_ms };
+  let mut items: Vec<BoardItem> = Vec::new();
+  for group in &store.group_chats {
+    let card_roots: Vec<&str> = group
+      .task_cards
+      .iter()
+      .filter_map(|card| card.root_user_msg_id.as_deref())
+      .collect();
+    let mut actionable_roots: Vec<String> = Vec::new();
+    let messages = &group.messages;
+    let start = messages.len().saturating_sub(MAX_MESSAGES_SCANNED_PER_GROUP);
+    for (idx, message) in messages.iter().enumerate().skip(start) {
+      let task_text = messages[..idx]
+        .iter()
+        .rev()
+        .find(|prev| prev.role == "user")
+        .map(|prev| prev.content.as_str());
+      let Some(item) = message_board_item(message, task_text, effective_now) else {
+        continue;
+      };
+      if let Some(root) = message.task.as_ref().map(|task| task.user_msg_id.as_str()) {
+        if card_roots.contains(&root) {
+          if matches!(item.status, BoardStatus::Pending | BoardStatus::Error) {
+            actionable_roots.push(root.to_string());
+          } else {
+            continue;
+          }
+        }
+      }
+      items.push(item);
+    }
+    for card in &group.task_cards {
+      if let Some(root) = card.root_user_msg_id.as_deref() {
+        if actionable_roots.iter().any(|seen| seen == root) {
+          continue;
+        }
+      }
+      let status = match card.status {
+        GroupTaskCardStatus::Done => BoardStatus::Done,
+        GroupTaskCardStatus::Blocked => BoardStatus::Error,
+        GroupTaskCardStatus::Todo | GroupTaskCardStatus::InProgress => BoardStatus::Running,
+      };
+      if status == BoardStatus::Done
+        && effective_now != u64::MAX
+        && effective_now.saturating_sub(card.updated_at_ms) > DONE_WINDOW_MS
+      {
+        continue;
+      }
+      let detail = if status == BoardStatus::Error {
+        card
+          .last_error
+          .as_deref()
+          .map(|error| summarize_one_line(error, 30))
+          .filter(|text| !text.is_empty())
+          .unwrap_or_else(|| "受阻".to_string())
+      } else if card.step_label.trim().is_empty() {
+        status.label().to_string()
+      } else {
+        summarize_one_line(&card.step_label, 30)
+      };
+      items.push(BoardItem {
+        status,
+        name: if card.current_owner_name.trim().is_empty() {
+          "成员".to_string()
+        } else {
+          card.current_owner_name.clone()
+        },
+        line: format!("{} · {}", summarize_one_line(&card.title, 30), detail),
+        updated_at_ms: card.updated_at_ms,
+        dedupe_key: if status == BoardStatus::Error {
+          let owner = card
+            .current_owner
+            .as_ref()
+            .map(|key| format!("{}:{}", key.provider_id.as_str(), key.uuid))
+            .unwrap_or_default();
+          Some(format!("{owner}|{}", detail.chars().take(60).collect::<String>()))
+        } else {
+          None
+        },
+      });
+    }
+  }
+  for chat in &store.cue_direct_chats {
+    let messages = &chat.messages;
+    let start = messages.len().saturating_sub(MAX_MESSAGES_SCANNED_PER_GROUP);
+    for (idx, message) in messages.iter().enumerate().skip(start) {
+      let task_text = messages[..idx]
+        .iter()
+        .rev()
+        .find(|prev| prev.role == "user")
+        .map(|prev| prev.content.as_str());
+      if let Some(item) = message_board_item(message, task_text, effective_now) {
+        items.push(item);
+      }
+    }
+  }
+  items.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+  let mut seen_errors: Vec<String> = Vec::new();
+  items.retain(|item| match &item.dedupe_key {
+    Some(key) => {
+      if seen_errors.contains(key) {
+        false
+      } else {
+        seen_errors.push(key.clone());
+        true
+      }
+    }
+    None => true,
+  });
+  items
+}
+
 pub fn build_widget_payload(store: &AccountsStoreFile, updated_at_ms: u64) -> WidgetPayload {
   let (king_name, king_percent, king_quota_text) = king_account(store)
     .unwrap_or_else(|| ("King".to_string(), None, None));
@@ -329,13 +582,37 @@ pub fn build_widget_payload(store: &AccountsStoreFile, updated_at_ms: u64) -> Wi
   };
   let avg = member_avg_percent(store);
   let (task_done, task_total, task_text) = task_progress(store);
-  let notification_text = [
-    king_label.clone(),
-    avg.map(|p| format!("成员均值 {p}%"))
-      .unwrap_or_else(|| "成员均值未知".to_string()),
-    task_text.clone(),
-  ]
-  .join(" · ");
+  // 常驻通知升级为看板计数摘要（0.9.16）：四态计数 + King 额度。
+  let items = board_items(store, updated_at_ms);
+  let mut board_counts = BoardCounts::default();
+  for item in &items {
+    match item.status {
+      BoardStatus::Pending => board_counts.pending += 1,
+      BoardStatus::Error => board_counts.error += 1,
+      BoardStatus::Running => board_counts.running += 1,
+      BoardStatus::Done => board_counts.done += 1,
+    }
+  }
+  // items 已按时间倒序；稳定排序只按状态优先级，组内保持新到旧。
+  let mut active_items: Vec<&BoardItem> = items
+    .iter()
+    .filter(|item| item.status != BoardStatus::Done)
+    .collect();
+  active_items.sort_by_key(|item| item.status.rank());
+  let board_lines: Vec<WidgetLine> = active_items
+    .into_iter()
+    .take(5)
+    .map(|item| WidgetLine {
+      name: format!("{} · {}", item.status.label(), item.name),
+      line: item.line.clone(),
+      percent: None,
+      failed: item.status == BoardStatus::Error,
+    })
+    .collect();
+  let notification_text = format!(
+    "{} 待确认 · {} 异常 · {} 进行中 · {} 已完成 · {}",
+    board_counts.pending, board_counts.error, board_counts.running, board_counts.done, king_label
+  );
 
   // 额度总览：账号按剩余升序（最差在前），只取有额度数据的。
   let mut quota_overview: Vec<WidgetLine> = store
@@ -424,6 +701,8 @@ pub fn build_widget_payload(store: &AccountsStoreFile, updated_at_ms: u64) -> Wi
     updated_at_ms,
     notification_title: "Cekindo Lab".to_string(),
     notification_text,
+    board_counts,
+    board_lines,
     king_label,
     king_percent,
     member_avg_percent: avg,
@@ -498,11 +777,16 @@ mod tests {
   }
 
   #[test]
-  fn notification_line_has_king_avg_and_tasks() {
+  fn notification_line_has_board_counts_and_king_quota() {
     let mut store = AccountsStoreFile::default();
     store.accounts.push(account("King", "u1", Some(72)));
     store.accounts.push(account("Esue", "u2", Some(56)));
     let payload = build_widget_payload(&store, 0);
-    assert_eq!(payload.notification_text, "King 剩余 72% · 成员均值 64% · 暂无群任务");
+    assert_eq!(
+      payload.notification_text,
+      "0 待确认 · 0 异常 · 0 进行中 · 0 已完成 · King 剩余 72%"
+    );
+    assert_eq!(payload.board_counts.pending, 0);
+    assert!(payload.board_lines.is_empty());
   }
 }

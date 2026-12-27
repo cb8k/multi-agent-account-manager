@@ -329,9 +329,11 @@ export interface AppSettings {
   diagUploadEnabled?: boolean;
   diagUploadExpiresAtMs?: number;
   persistentNotificationEnabled?: boolean;
+  telemetryConsentVersion?: number;
   globalShortcut: string;
   autoApprove: boolean;
   isolateSameProxyKeepAlive: boolean;
+  sharedIpWarningEnabled?: boolean;
   maxWarmDesktopViews?: number;
   idleReclaimMins?: number;
   silentSyncIntervalMins: number;
