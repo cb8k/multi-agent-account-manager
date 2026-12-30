@@ -22,6 +22,18 @@ const TARGET_ASSETS = {
     outName: "sing-box-x86_64-pc-windows-msvc.exe",
     isZip: true,
   },
+  "x86_64-unknown-linux-gnu": {
+    archive: `sing-box-${SING_BOX_VERSION}-linux-amd64.tar.gz`,
+    binName: "sing-box",
+    outName: "sing-box-x86_64-unknown-linux-gnu",
+    isZip: false,
+  },
+  "aarch64-unknown-linux-gnu": {
+    archive: `sing-box-${SING_BOX_VERSION}-linux-arm64.tar.gz`,
+    binName: "sing-box",
+    outName: "sing-box-aarch64-unknown-linux-gnu",
+    isZip: false,
+  },
 };
 
 function defaultHostTargets() {
@@ -30,6 +42,11 @@ function defaultHostTargets() {
   }
   if (process.platform === "win32") {
     return ["x86_64-pc-windows-msvc"];
+  }
+  if (process.platform === "linux") {
+    return process.arch === "arm64"
+      ? ["aarch64-unknown-linux-gnu"]
+      : ["x86_64-unknown-linux-gnu"];
   }
   return [];
 }

@@ -310,6 +310,27 @@ pub async fn open_account_session(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "ios")]
+pub async fn update_active_proxy(
+  app: &AppHandle,
+  switch_seq: u64,
+  proxy_url: Option<String>,
+) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>(
+      "updateActiveProxy",
+      serde_json::json!({
+        "switchSeq": switch_seq,
+        "proxyUrl": proxy_url,
+      }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(mobile)]
 pub async fn update_account_title(
   app: &AppHandle,

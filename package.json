@@ -1,14 +1,18 @@
 {
   "name": "multi-agent-account-manager",
   "private": true,
-  "version": "0.9.17",
+  "version": "0.9.20",
   "homepage": "https://diehao.ldjx7.qzz.io",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "pro:apply": "node scripts/tauri-pro.mjs apply",
+    "pro:clean": "node scripts/tauri-pro.mjs clean",
+    "dev:pro": "node scripts/tauri-pro.mjs dev",
+    "build:pro": "node scripts/tauri-pro.mjs build"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.5",

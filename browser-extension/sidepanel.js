@@ -153,7 +153,9 @@ const I18N = {
 
 const RELOAD_SNAPSHOT_KEY = "diehao_reload_snapshot";
 
-let lang = (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+const isChineseLocale = (raw) => /^zh(?:[-_]|$)/i.test(String(raw || "").trim());
+
+let lang = isChineseLocale(navigator.language || navigator.languages?.[0]) ? "zh" : "en";
 let mode = "chat";
 let state = {
   connectionStatus: "disconnected",
@@ -170,7 +172,7 @@ let messages = []; // { id, role: 'user'|'assistant'|'error', label, text, steps
 const $ = (sel) => document.querySelector(sel);
 
 function tr(key) {
-  return I18N[lang][key] || I18N.zh[key] || key;
+  return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || I18N.zh[key] || key;
 }
 
 function applyLanguage() {

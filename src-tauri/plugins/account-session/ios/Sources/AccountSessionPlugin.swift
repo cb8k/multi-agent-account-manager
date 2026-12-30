@@ -1,5 +1,6 @@
 import AuthenticationServices
 import Foundation
+import Network
 import Photos
 import Security
 import Tauri
@@ -12,7 +13,10 @@ enum AccountSessionLanguage {
     if UserDefaults.standard.object(forKey: prefKey) != nil {
       return UserDefaults.standard.bool(forKey: prefKey)
     }
-    return Locale.preferredLanguages.first?.hasPrefix("zh") != true
+    let primary = (Locale.preferredLanguages.first ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    return !(primary == "zh" || primary.hasPrefix("zh-") || primary.hasPrefix("zh_"))
   }()
 
   static func setEnglish(_ value: Bool) {
@@ -66,6 +70,11 @@ private struct EvalJsArgs: Decodable {
 private struct UpdateTitleArgs: Decodable {
   let switchSeq: UInt64
   let title: String
+}
+
+private struct UpdateActiveProxyArgs: Decodable {
+  let switchSeq: UInt64
+  let proxyUrl: String?
 }
 
 private struct CloseSessionArgs: Decodable {
@@ -322,6 +331,10 @@ public class AccountSessionPlugin: Plugin {
   private var hostWebViewConstraints: [NSLayoutConstraint] = []
   private var orientationObserver: NSObjectProtocol?
   private var activeObserver: NSObjectProtocol?
+  private var pathMonitor: NWPathMonitor?
+  private var lastNetworkPathKey: String?
+  private var pendingNetNotifyWorkItem: DispatchWorkItem?
+  private let pathMonitorQueue = DispatchQueue(label: "com.ldjx.accountmanager.netpath")
   private var cookieOpQueue: [(@escaping () -> Void) -> Void] = []
   private var cookieOpRunning = false
   private var lastHostReloadAt: TimeInterval = 0
@@ -514,6 +527,38 @@ public class AccountSessionPlugin: Plugin {
         }
       }
 
+      if self.pathMonitor == nil {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+          let ifaces: [String] = [
+            path.usesInterfaceType(.wifi) ? "wifi" : nil,
+            path.usesInterfaceType(.cellular) ? "cell" : nil,
+            path.usesInterfaceType(.wiredEthernet) ? "eth" : nil,
+            path.usesInterfaceType(.other) ? "other" : nil,
+          ].compactMap { $0 }
+          let key = "\(path.status)|\(ifaces.joined(separator: ","))|\(path.supportsIPv4)|\(path.supportsIPv6)"
+          DispatchQueue.main.async {
+            guard let self = self else { return }
+            if self.lastNetworkPathKey == nil {
+              self.lastNetworkPathKey = key
+              return
+            }
+            if self.lastNetworkPathKey == key {
+              return
+            }
+            self.lastNetworkPathKey = key
+            self.pendingNetNotifyWorkItem?.cancel()
+            let work = DispatchWorkItem {
+              AccountSessionCoordinator.shared.emitAppForegrounded()
+            }
+            self.pendingNetNotifyWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+          }
+        }
+        monitor.start(queue: self.pathMonitorQueue)
+        self.pathMonitor = monitor
+      }
+
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
         self?.relayoutHostWebView(notifyResize: true)
       }
@@ -664,6 +709,18 @@ public class AccountSessionPlugin: Plugin {
       }
     } catch {
       invoke.reject(AccountSessionLanguage.text("更新标题参数无效", "Invalid title update arguments"))
+    }
+  }
+
+  @objc public func updateActiveProxy(_ invoke: Invoke) {
+    do {
+      let args = try invoke.parseArgs(UpdateActiveProxyArgs.self)
+      DispatchQueue.main.async {
+        AccountSessionCoordinator.shared.updateActiveProxy(switchSeq: args.switchSeq, proxyUrl: args.proxyUrl)
+        invoke.resolve()
+      }
+    } catch {
+      invoke.reject("Invalid updateActiveProxy arguments")
     }
   }
 

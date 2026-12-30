@@ -932,6 +932,10 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
             "items": { "type": "string" },
             "description": "可选，本地附件文件绝对路径列表（最多 6 个，单文件不超过 50MB）。"
           },
+          "include_history": {
+            "type": "boolean",
+            "description": "可选，是否把本地近期聊天记录拼接到本次提示词中。传 false 原样直发 prompt；不传时 Muse 默认跟随叠号设置（默认关闭，使用 Muse 服务端自带会话记忆），外部无状态 Agent 默认开启。"
+          },
           "wait_timeout_secs": { "type": "number", "description": "可选，同步等待回复的超时秒数（默认 90，范围 5~600）。" }
         },
         "required": ["prompt"]
@@ -951,6 +955,10 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
             "type": "array",
             "items": { "type": "string" },
             "description": "可选，本地附件文件绝对路径列表（最多 6 个）。"
+          },
+          "include_history": {
+            "type": "boolean",
+            "description": "可选，是否把本地近期聊天记录拼接到本次提示词中。传 false 原样直发 prompt；不传时 Muse 默认跟随叠号设置（默认关闭，使用 Muse 服务端自带会话记忆），外部无状态 Agent 默认开启。"
           }
         },
         "required": ["prompt"]
@@ -958,7 +966,19 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
     }),
     json!({
       "name": "diehao_get_task",
-      "description": "根据 task_id 查询通过 diehao_start_task / diehao_ask_account / diehao_send_group 提交的任务状态、文本回复与已缓存媒体的绝对路径。",
+      "description": "根据 task_id 查询通过 diehao_start_task / diehao_ask_account / diehao_send_group 提交的任务状态、文本回复与已缓存媒体的绝对路径。可选传入 sync_remote=true 主动从远端会话（如 Muse /chat/history）补拉最新成片与回复。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": { "type": "string", "description": "任务 ID。" },
+          "sync_remote": { "type": "boolean", "description": "可选，设为 true 时主动从远端会话补拉最新回复与异步生成媒体并自动落盘。" }
+        },
+        "required": ["task_id"]
+      }
+    }),
+    json!({
+      "name": "diehao_sync_task",
+      "description": "主动从远端会话（如 Muse /chat/history）同步指定任务的最新回复与异步生成媒体（如视频/图片），自动落盘缓存并返回更新后的本地文件路径。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1180,7 +1200,10 @@ fn load_local_attachments_for_mcp(
 fn is_reply_in_flight(status: GroupReplyStatus) -> bool {
   matches!(
     status,
-    GroupReplyStatus::Queued | GroupReplyStatus::Sending | GroupReplyStatus::Streaming
+    GroupReplyStatus::Queued
+      | GroupReplyStatus::Sending
+      | GroupReplyStatus::Streaming
+      | GroupReplyStatus::Reconciling
   )
 }
 
@@ -1189,6 +1212,7 @@ fn status_to_str(status: GroupReplyStatus) -> &'static str {
     GroupReplyStatus::Queued => "queued",
     GroupReplyStatus::Sending => "sending",
     GroupReplyStatus::Streaming => "streaming",
+    GroupReplyStatus::Reconciling => "reconciling",
     GroupReplyStatus::WaitingApproval => "waiting_approval",
     GroupReplyStatus::Done => "done",
     GroupReplyStatus::NeedsAuth => "needs_auth",
@@ -1474,6 +1498,7 @@ async fn execute_diehao_mcp_tool_with_exclude(
         return Err("不能递归调用当前正在执行内置大脑的账号".to_string());
       }
       let attachments = load_local_attachments_for_mcp(args)?;
+      let include_history = args.get("include_history").and_then(|v| v.as_bool());
       let prev_ids: std::collections::HashSet<String> = snap_before
         .cue_direct_chats
         .iter()
@@ -1487,8 +1512,15 @@ async fn execute_diehao_mcp_tool_with_exclude(
         })
         .map(|c| c.messages.iter().map(|m| m.id.clone()).collect())
         .unwrap_or_default();
-      let snap_after = Box::pin(mgr.send_direct_message(app, &pid, &target_uuid, prompt, attachments))
-        .await?;
+      let snap_after = Box::pin(mgr.send_direct_message_with_options(
+        app,
+        &pid,
+        &target_uuid,
+        prompt,
+        attachments,
+        include_history,
+      ))
+      .await?;
       let assistant_msg_id = snap_after
         .cue_direct_chats
         .iter()
@@ -1558,13 +1590,60 @@ async fn execute_diehao_mcp_tool_with_exclude(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "缺少必填参数 task_id".to_string())?;
+      let sync_remote = args
+        .get("sync_remote")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
       let rec = tasks
         .lock()
         .await
         .get(task_id)
         .cloned()
         .ok_or_else(|| format!("未找到任务「{task_id}」"))?;
+      if sync_remote && rec.kind == "direct" && rec.provider_id == "muse" {
+        let _ = mgr
+          .sync_muse_direct_task_from_remote(
+            app,
+            &crate::providers::ProviderId::muse(),
+            &rec.account_uuid,
+            &rec.assistant_msg_id,
+            None,
+          )
+          .await;
+      }
       Ok(snapshot_task_result(app, mgr, &rec).await)
+    }
+    "diehao_sync_task" => {
+      let task_id = args
+        .get("task_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "缺少必填参数 task_id".to_string())?;
+      let rec = tasks
+        .lock()
+        .await
+        .get(task_id)
+        .cloned()
+        .ok_or_else(|| format!("未找到任务「{task_id}」"))?;
+      let synced = if rec.kind == "direct" && rec.provider_id == "muse" {
+        mgr
+          .sync_muse_direct_task_from_remote(
+            app,
+            &crate::providers::ProviderId::muse(),
+            &rec.account_uuid,
+            &rec.assistant_msg_id,
+            None,
+          )
+          .await?
+      } else {
+        false
+      };
+      let mut out = snapshot_task_result(app, mgr, &rec).await;
+      if let Some(obj) = out.as_object_mut() {
+        obj.insert("synced".to_string(), json!(synced));
+      }
+      Ok(out)
     }
     "diehao_list_groups" => {
       let snap = mgr.get_snapshot().await;
@@ -1841,6 +1920,7 @@ pub fn is_brain_orchestration_tool(name: &str) -> bool {
       | "diehao_ask_account"
       | "diehao_start_task"
       | "diehao_get_task"
+      | "diehao_sync_task"
       | "diehao_list_groups"
       | "diehao_send_group"
   )
@@ -1914,6 +1994,10 @@ pub fn summarize_brain_orchestration_tool(name: &str, args: &Value) -> String {
     "diehao_get_task" => {
       let tid = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
       format!("查询任务进度：{}", clip(tid, 24))
+    }
+    "diehao_sync_task" => {
+      let tid = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+      format!("同步远端任务成片：{}", clip(tid, 24))
     }
     "diehao_list_groups" => "查看群聊列表".to_string(),
     "diehao_send_group" => {
@@ -2521,12 +2605,13 @@ mod tests {
   #[test]
   fn diehao_mcp_tools_list_and_account_sanitization() {
     let tools = diehao_tools_to_mcp_list();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 13);
     for expected in [
       "diehao_list_accounts",
       "diehao_ask_account",
       "diehao_start_task",
       "diehao_get_task",
+      "diehao_sync_task",
       "diehao_list_groups",
       "diehao_send_group",
       "diehao_list_notes",
@@ -2566,6 +2651,11 @@ mod tests {
       cue_agents: vec![],
       active_cue_agent_uid: None,
       video_quota_cooldown_until_ms: None,
+      video_quota_cooldown_kind: None,
+      video_quota_cooldown_reason: None,
+      video_quota_streak: 0,
+      video_completed_timestamps_ms: Vec::new(),
+      video_observed_daily_cap: None,
     };
     let clean = sanitize_account_for_mcp(&acc, "Muse");
     let raw = clean.to_string().to_lowercase();
@@ -2647,12 +2737,13 @@ done
       .iter()
       .filter_map(|v| v["function"]["name"].as_str())
       .collect();
-    assert_eq!(names.len(), 6);
+    assert_eq!(names.len(), 7);
     for expected in [
       "diehao_list_accounts",
       "diehao_ask_account",
       "diehao_start_task",
       "diehao_get_task",
+      "diehao_sync_task",
       "diehao_list_groups",
       "diehao_send_group",
     ] {
@@ -2661,6 +2752,13 @@ done
     for item in &schemas {
       assert_eq!(item["type"], "function");
       assert!(item["function"]["parameters"].is_object());
+    }
+    for name in ["diehao_ask_account", "diehao_start_task"] {
+      let schema = schemas
+        .iter()
+        .find(|v| v["function"]["name"] == name)
+        .unwrap();
+      assert!(schema["function"]["parameters"]["properties"]["include_history"].is_object());
     }
   }
 

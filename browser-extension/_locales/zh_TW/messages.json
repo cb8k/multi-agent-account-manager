@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "疊號瀏覽器伴侶"
+  },
+  "extDesc": {
+    "message": "連接本地疊號桌面端，讓 Muse / Hark / Cue / Dot / 小豆及自訂模型安全讀取網頁並自動操作 Chrome。"
+  },
+  "actionTitle": {
+    "message": "開啟疊號側邊欄"
+  }
+}

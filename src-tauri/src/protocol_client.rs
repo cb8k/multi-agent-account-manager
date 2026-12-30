@@ -71,7 +71,7 @@ pub fn build_fresh_protocol_http_client(
     let effective = crate::proxy_bridge::resolve_local_http_proxy(upstream)?;
     let proxy = reqwest::Proxy::all(effective.as_str())
       .map_err(|e| format!("构造协议代理失败: {e}"))?;
-    builder = builder.proxy(proxy);
+    builder = builder.no_proxy().proxy(proxy);
   }
 
   builder
@@ -95,7 +95,7 @@ pub fn build_fresh_http1_protocol_client(
     let effective = crate::proxy_bridge::resolve_local_http_proxy(upstream)?;
     let proxy = reqwest::Proxy::all(effective.as_str())
       .map_err(|e| format!("构造协议代理失败: {e}"))?;
-    builder = builder.proxy(proxy);
+    builder = builder.no_proxy().proxy(proxy);
   }
   builder
     .build()
@@ -219,6 +219,16 @@ pub fn evict_protocol_http_client_by_local_url(local_url: &str) {
     return;
   };
   guard.retain(|(k, _), _| k != local_url);
+}
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn evict_all_protocol_http_clients() {
+  let Some(cache) = PROTOCOL_CLIENT_CACHE.get() else {
+    return;
+  };
+  if let Ok(mut guard) = cache.lock() {
+    guard.clear();
+  }
 }
 
 pub fn classify_transport_hint(chain: &str, is_timeout: bool, is_connect: bool) -> Option<&'static str> {

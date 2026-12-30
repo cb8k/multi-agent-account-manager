@@ -12,9 +12,9 @@ const PANEL_LANG_KEY = "diehao_panel_lang";
 const KEEPALIVE_ALARM = "diehao-bridge-keepalive";
 const DNR_RULE_IDS = [101, 102, 103];
 
-let currentLang = (chrome.i18n?.getUILanguage?.() || navigator.language || "")
-  .toLowerCase()
-  .startsWith("zh")
+let currentLang = /^zh(?:[-_]|$)/i.test(
+  (chrome.i18n?.getUILanguage?.() || navigator.language || "").trim()
+)
   ? "zh"
   : "en";
 

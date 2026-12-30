@@ -292,6 +292,16 @@ final class AccountSessionCoordinator {
     vc?.revealCommittedSession(switchSeq: spec.switchSeq, viewInstanceId: spec.viewInstanceId, title: title)
   }
 
+  func updateActiveProxy(switchSeq: UInt64, proxyUrl: String?) {
+    lock.lock()
+    let cur = activeSpec
+    let vc = controllerRef
+    let valid = cur != nil && latestSwitchSeq == switchSeq && cur?.switchSeq == switchSeq
+    lock.unlock()
+    guard valid else { return }
+    vc?.applyUpdatedProxyUrl(proxyUrl)
+  }
+
   func invalidateAndClose(_ nextSeq: UInt64) -> AccountWebViewController? {
     lock.lock()
     defer { lock.unlock() }
@@ -614,6 +624,44 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
 """#
 
   var currentMainWebView: WKWebView? { mainWebView }
+
+  func applyUpdatedProxyUrl(_ proxyUrl: String?) {
+    guard #available(iOS 17.0, *) else { return }
+    let normalized = proxyUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let nextVal = (normalized?.isEmpty == false) ? normalized : nil
+    let prevVal = currentSpec.proxyUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanPrev = (prevVal?.isEmpty == false) ? prevVal : nil
+    if nextVal == cleanPrev {
+      return
+    }
+    let old = currentSpec
+    currentSpec = MobileAccountSessionSpec(
+      providerId: old.providerId,
+      providerName: old.providerName,
+      uuid: old.uuid,
+      alias: old.alias,
+      autoAlias: old.autoAlias,
+      entryUrl: old.entryUrl,
+      allowedHosts: old.allowedHosts,
+      proxyUrl: nextVal,
+      timezone: old.timezone,
+      timezoneInitScript: old.timezoneInitScript,
+      switchSeq: old.switchSeq,
+      viewInstanceId: old.viewInstanceId,
+      isColdStart: old.isColdStart,
+      desktopBridgeScript: old.desktopBridgeScript
+    )
+    guard let wv = mainWebView else { return }
+    if let raw = nextVal, let cfg = Self.buildHttpConnectProxyConfig(raw: raw) {
+      wv.configuration.websiteDataStore.proxyConfigurations = [cfg]
+    } else if nextVal == nil {
+      wv.configuration.websiteDataStore.proxyConfigurations = []
+    }
+    let curUrl = wv.url?.absoluteString ?? ""
+    if (curUrl.isEmpty || curUrl == "about:blank"), let entry = URL(string: currentSpec.entryUrl) {
+      wv.load(URLRequest(url: entry))
+    }
+  }
 
   private static var safariUserAgent: String {
     if UIDevice.current.userInterfaceIdiom == .pad {
@@ -1197,6 +1245,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     if host == "accounts.google.com" || host.hasSuffix(".accounts.google.com") {
       return false
     }
+    var hasGithubFlowParam = false
     if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
        let items = comps.queryItems {
       let keys = Set(items.map(\.name))
@@ -1204,11 +1253,28 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         || (keys.contains("response_type") && keys.contains("redirect_uri")) {
         return true
       }
+      hasGithubFlowParam = !keys.isDisjoint(with: ["state", "setup_action", "installation_id", "return_to"])
     }
     let path = url.path.lowercased()
-    let oauthPaths = ["/oauth", "/authorize", "/consent", "/connect/", "/connectors/", "/mcp/oauth", "/sso", "/login/oauth", "/dialog/oauth"]
+    let oauthPaths = [
+      "/oauth", "/authorize", "/consent", "/connect/", "/connectors/", "/mcp/oauth",
+      "/sso", "/login/oauth", "/dialog/oauth", "/installations", "/login/device",
+      "/sessions/two-factor", "/sessions/verified-device",
+    ]
     if oauthPaths.contains(where: { path.contains($0) }) {
       return true
+    }
+    if host == "github.com" || host.hasSuffix(".github.com") {
+      if path == "/login"
+        || path.hasPrefix("/login/")
+        || path == "/session"
+        || path.hasPrefix("/sessions/")
+        || path.hasPrefix("/settings/installations")
+        || path.hasPrefix("/settings/connections")
+        || (path.hasPrefix("/apps/") && path.contains("/installations"))
+        || (hasGithubFlowParam && (path.hasPrefix("/apps/") || path.hasPrefix("/login"))) {
+        return true
+      }
     }
     let brokerHosts = [
       "pipedream.com", "composio.dev", "nango.dev", "merge.dev", "paragon.com", "smithery.ai",
