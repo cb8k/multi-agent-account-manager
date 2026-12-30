@@ -3473,6 +3473,7 @@ impl SessionManager {
     translation_secondary_lang: Option<String>,
     translation_muse_uuids: Option<Vec<String>>,
     muse_video_auto_switch_enabled: Option<bool>,
+    muse_direct_include_history: Option<bool>,
     muse_video_switch_scope: Option<String>,
     muse_video_switch_group: Option<String>,
     muse_video_cooldown_hours: Option<u16>,
@@ -3621,6 +3622,9 @@ impl SessionManager {
       }
       if let Some(v) = muse_video_auto_switch_enabled {
         locked.store.settings.muse_video_auto_switch_enabled = v;
+      }
+      if let Some(v) = muse_direct_include_history {
+        locked.store.settings.muse_direct_include_history = v;
       }
       if let Some(sc) = muse_video_switch_scope
         .as_deref()

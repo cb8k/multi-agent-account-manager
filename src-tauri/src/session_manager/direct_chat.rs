@@ -375,7 +375,7 @@ impl SessionManager {
       }
       return res;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
       let _ = &self.protocol_cookie_read_lock;
       let url = Url::parse(&spec.info.entry_url).map_err(|_| "服务入口地址无效".to_string())?;
@@ -387,15 +387,16 @@ impl SessionManager {
           locked.app_data_dir.join("profiles").join(&base_key.uuid),
         )
       };
-      if !in_warm_pool {
-        let now = now_ms();
-        if let Ok(cache) = self.windows_protocol_cookie_cache.lock() {
-          if let Some((header, ts)) = cache.get(&base_key) {
-            if now.saturating_sub(*ts) < 300_000 && !header.trim().is_empty() {
-              return Ok(header.clone());
-            }
+      let now = now_ms();
+      let fresh_ttl_ms = if in_warm_pool { 120_000 } else { 1_800_000 };
+      if let Ok(cache) = self.windows_protocol_cookie_cache.lock() {
+        if let Some((header, ts)) = cache.get(&base_key) {
+          if now.saturating_sub(*ts) < fresh_ttl_ms && !header.trim().is_empty() {
+            return Ok(header.clone());
           }
         }
+      }
+      if !in_warm_pool {
         if let Some(deferred) = Self::load_deferred_windows_cookies(&profile_dir) {
           let hdr = Self::build_cookie_header_for_hosts(&deferred.specs, &spec.cookie_hosts());
           if !hdr.trim().is_empty() {
@@ -418,12 +419,14 @@ impl SessionManager {
         .read_windows_cookies_for_url(app, key, url.clone())
         .await
         .map(|(header, _)| header);
-      if res.as_ref().map_or(true, |h| h.trim().is_empty()) {
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        res = self
-          .read_windows_cookies_for_url(app, key, url)
-          .await
-          .map(|(header, _)| header);
+      if let Ok(ref header) = res {
+        if header.trim().is_empty() {
+          tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+          res = self
+            .read_windows_cookies_for_url(app, key, url)
+            .await
+            .map(|(header, _)| header);
+        }
       }
       if let Ok(ref header) = res {
         if !header.trim().is_empty() {
@@ -433,12 +436,21 @@ impl SessionManager {
           return Ok(header.clone());
         }
       }
-      let now = now_ms();
+      let fallback_now = now_ms();
       if let Ok(cache) = self.windows_protocol_cookie_cache.lock() {
         if let Some((cached, ts)) = cache.get(&base_key) {
-          if now.saturating_sub(*ts) < 600_000 && !cached.trim().is_empty() {
+          if fallback_now.saturating_sub(*ts) < 3_600_000 && !cached.trim().is_empty() {
             return Ok(cached.clone());
           }
+        }
+      }
+      if let Some(deferred) = Self::load_deferred_windows_cookies(&profile_dir) {
+        let hdr = Self::build_cookie_header_for_hosts(&deferred.specs, &spec.cookie_hosts());
+        if !hdr.trim().is_empty() {
+          if let Ok(mut cache) = self.windows_protocol_cookie_cache.lock() {
+            cache.insert(base_key, (hdr.clone(), fallback_now));
+          }
+          return Ok(hdr);
         }
       }
       return res;
@@ -501,7 +513,7 @@ impl SessionManager {
       }
       return res;
     }
-    #[cfg(not(any(target_os = "macos", windows, mobile)))]
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux", mobile)))]
     {
       let _ = (app, spec, &self.protocol_cookie_read_lock, &self.windows_protocol_cookie_cache);
       Err("当前平台暂不支持协议 Cookie 读取".to_string())
@@ -535,7 +547,7 @@ impl SessionManager {
     app: &AppHandle,
     key: &AccountKey,
   ) -> Result<String, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
       let base_key = base_account_key(key);
       let now = now_ms();
@@ -636,7 +648,7 @@ impl SessionManager {
       }
       return Ok(String::new());
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
       self.read_protocol_cookie_header_for_key(app, key).await
     }
@@ -1832,6 +1844,136 @@ impl SessionManager {
     self.send_direct_message(app, "cue", raw_uuid, raw_content, None).await
   }
 
+  pub async fn sync_muse_direct_task_from_remote(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    provider_id: &ProviderId,
+    raw_uuid: &str,
+    assistant_msg_id: &str,
+    prompt_hint: Option<&str>,
+  ) -> Result<bool, String> {
+    if !provider_id.is_muse() {
+      return Ok(false);
+    }
+    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
+    let key = AccountKey {
+      provider_id: provider_id.clone(),
+      uuid: uuid.clone(),
+    };
+    let (proxy_url, bound_thread_url, existing_content, existing_media_len, existing_status, inferred_prompt) = {
+      let locked = self.inner.lock().await;
+      let acc = locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+        .ok_or_else(|| "未找到对应的 Muse 账号".to_string())?;
+      let proxy_url = Self::resolve_account_effective_proxy(&locked.store, acc)?;
+      let chat_opt = locked.store.cue_direct_chats.iter().find(|c| {
+        c.provider_id.as_ref().unwrap_or(&ProviderId::cue()) == &key.provider_id
+          && c.account_uuid == key.uuid
+      });
+      let bound_thread_url = chat_opt.and_then(|c| c.thread_url.clone());
+      let (cur_txt, cur_media_len, cur_status, prev_user_prompt) = chat_opt
+        .and_then(|c| {
+          let idx = c.messages.iter().position(|m| m.id == assistant_msg_id)?;
+          let msg = &c.messages[idx];
+          let prev_u = c.messages[..idx]
+            .iter()
+            .rev()
+            .find(|m| m.role == "user")
+            .map(|m| m.content.clone());
+          Some((
+            msg.content.clone(),
+            msg.media.len(),
+            msg.status,
+            prev_u,
+          ))
+        })
+        .unwrap_or_else(|| (String::new(), 0, GroupReplyStatus::Done, None));
+      (
+        proxy_url,
+        bound_thread_url,
+        cur_txt,
+        cur_media_len,
+        cur_status,
+        prev_user_prompt,
+      )
+    };
+    let cookie_header = self.read_protocol_cookie_header_for_key(app, &key).await?;
+    if cookie_header.trim().is_empty() {
+      return Err("缺少 Muse 登录 Cookie".to_string());
+    }
+    let session_id = bound_thread_url
+      .as_deref()
+      .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url);
+    let hint = prompt_hint.or(inferred_prompt.as_deref());
+    let outcome = crate::protocol_muse::fetch_latest_muse_history_reply(
+      proxy_url.as_ref(),
+      &cookie_header,
+      session_id.as_deref(),
+      hint,
+    )
+    .await;
+    let crate::protocol_client::ProtocolOutcome::Ok(reply) = outcome else {
+      return Ok(false);
+    };
+    let (clean_text, cached_media) = self
+      .process_reply_text_and_media(
+        reply.text,
+        reply.media,
+        &key.provider_id,
+        proxy_url.as_ref(),
+        &cookie_header,
+      )
+      .await;
+    let has_new_media = !cached_media.is_empty() && cached_media.len() >= existing_media_len;
+    let has_better_text = clean_text.trim().chars().count() > existing_content.trim().chars().count()
+      && !clean_text.trim().is_empty();
+    let recovered_video = cached_media.iter().any(|m| m.kind == "video") && existing_media_len == 0;
+    if !has_new_media && !has_better_text {
+      return Ok(false);
+    }
+    let next_text = if has_better_text {
+      Some(clean_text)
+    } else {
+      None
+    };
+    let next_media = if !cached_media.is_empty() {
+      Some(cached_media)
+    } else {
+      None
+    };
+    let next_status = if matches!(existing_status, GroupReplyStatus::Error | GroupReplyStatus::Done) {
+      GroupReplyStatus::Done
+    } else {
+      existing_status
+    };
+    self
+      .update_direct_reply(
+        app,
+        &key.provider_id,
+        &key.uuid,
+        assistant_msg_id,
+        next_status,
+        next_text,
+        if next_status == GroupReplyStatus::Done {
+          Some(None)
+        } else {
+          None
+        },
+        next_media,
+        reply.thread_url,
+        None,
+        true,
+      )
+      .await;
+    if recovered_video {
+      self.record_muse_video_success(app, &key.uuid).await;
+    }
+    Ok(true)
+  }
+
   pub async fn send_direct_message(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -1839,6 +1981,27 @@ impl SessionManager {
     raw_uuid: &str,
     raw_content: &str,
     attachments: Option<Vec<crate::protocol_client::DirectUploadAttachment>>,
+  ) -> Result<ManagerSnapshot, String> {
+    self
+      .send_direct_message_with_options(
+        app,
+        raw_provider,
+        raw_uuid,
+        raw_content,
+        attachments,
+        None,
+      )
+      .await
+  }
+
+  pub async fn send_direct_message_with_options(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+    raw_content: &str,
+    attachments: Option<Vec<crate::protocol_client::DirectUploadAttachment>>,
+    include_history: Option<bool>,
   ) -> Result<ManagerSnapshot, String> {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
     if !provider_id.is_cue()
@@ -2080,14 +2243,25 @@ impl SessionManager {
         } else {
           content.as_str()
         };
-        Self::build_muse_direct_prompt(&locked.store.cue_direct_chats[pos].messages, base_p)
-          .or_else(|| {
-            if content.is_empty() && !atts.is_empty() {
-              Some(base_p.to_string())
-            } else {
-              None
-            }
-          })
+        let should_include_history = if key.provider_id.is_muse() {
+          include_history.unwrap_or(locked.store.settings.muse_direct_include_history)
+        } else {
+          include_history.unwrap_or(true)
+        };
+        if should_include_history {
+          Self::build_muse_direct_prompt(&locked.store.cue_direct_chats[pos].messages, base_p)
+            .or_else(|| {
+              if content.is_empty() && !atts.is_empty() {
+                Some(base_p.to_string())
+              } else {
+                None
+              }
+            })
+        } else if content.is_empty() && !atts.is_empty() {
+          Some(base_p.to_string())
+        } else {
+          None
+        }
       } else if key.provider_id.is_cue() {
         active_cue_agent
           .as_ref()
@@ -3380,20 +3554,63 @@ impl SessionManager {
             .await
           } else if key.provider_id.is_muse() {
             let prompt_to_send = context_prompt.as_deref().unwrap_or(&content);
+            let (auto_sw_enabled, max_switches) = mgr.muse_video_switch_config().await;
+            let mut tried_uuids: HashSet<String> = HashSet::from([key.uuid.clone()]);
+            let mut switch_count = 0u8;
+            if auto_sw_enabled && crate::protocol_muse::is_likely_muse_video_prompt(&content) {
+              if let Some(reason) = mgr.muse_video_quota_unavailable_reason(&key.uuid).await {
+                if let Some((next_key, next_alias)) = mgr
+                  .pick_next_muse_video_fallback(&key.uuid, &tried_uuids, true)
+                  .await
+                {
+                  tried_uuids.insert(next_key.uuid.clone());
+                  let next_cookie = mgr
+                    .read_protocol_cookie_header_for_key(&app_handle, &next_key)
+                    .await
+                    .unwrap_or_default();
+                  if !next_cookie.trim().is_empty() {
+                    let next_proxy = {
+                      let locked = mgr.inner.lock().await;
+                      locked
+                        .store
+                        .accounts
+                        .iter()
+                        .find(|a| a.provider_id == next_key.provider_id && a.uuid == next_key.uuid)
+                        .and_then(|a| {
+                          SessionManager::resolve_account_effective_proxy(&locked.store, a)
+                            .ok()
+                            .flatten()
+                        })
+                    };
+                    switch_count = switch_count.saturating_add(1);
+                    let _ = prog_tx.send(format!(
+                      "当前账号{reason}，按实时额度自动切换至 {next_alias} 发送..."
+                    ));
+                    effective_key = next_key;
+                    effective_proxy_url = next_proxy;
+                    effective_cookie_header = next_cookie;
+                    switched_from_alias = Some(orig_alias.clone());
+                    switched_to_alias = Some(next_alias);
+                  }
+                }
+              }
+            }
+            let _switched_channel_guard = if effective_key != key {
+              Some(mgr.acquire_account_protocol_channel(&effective_key).await)
+            } else {
+              None
+            };
             let mut muse_res = mgr
               .send_muse_protocol_with_tracking(
-                &key,
-                proxy_url.as_ref(),
-                &cookie_header,
+                &effective_key,
+                effective_proxy_url.as_ref(),
+                &effective_cookie_header,
                 prompt_to_send,
                 &attachments,
                 Some(prog_tx.clone()),
                 None,
               )
               .await;
-            let (auto_sw_enabled, max_switches) = mgr.muse_video_switch_config().await;
-            let mut tried_uuids: HashSet<String> = HashSet::from([key.uuid.clone()]);
-            let mut switch_count = 0u8;
             loop {
               let resolved_muse = auto_resolve_protocol_approvals(
                 &effective_key.provider_id,
@@ -3410,17 +3627,31 @@ impl SessionManager {
                 Some(prog_tx.clone()),
               )
               .await;
-              let is_video_limit = match &resolved_muse {
-                crate::protocol_client::ProtocolOutcome::Ok(r) => {
-                  !r.media.iter().any(|m| m.kind == "video")
-                    && crate::protocol_muse::detect_muse_video_quota_exhausted(&r.text)
+              let limit_text = match &resolved_muse {
+                crate::protocol_client::ProtocolOutcome::Ok(r)
+                  if !r.media.iter().any(|m| m.kind == "video")
+                    && crate::protocol_muse::classify_muse_video_limit(&r.text).is_some() =>
+                {
+                  Some(r.text.clone())
                 }
-                _ => false,
+                _ => None,
               };
-              if !is_video_limit {
+              let Some(reason_text) = limit_text else {
+                if let crate::protocol_client::ProtocolOutcome::Ok(ref r) = resolved_muse {
+                  if r.media.iter().any(|m| m.kind == "video") {
+                    mgr.record_muse_video_success(&app_handle, &effective_key.uuid).await;
+                  }
+                }
                 break resolved_muse;
-              }
-              mgr.mark_muse_video_quota_cooldown(&app_handle, &effective_key.uuid).await;
+              };
+              let limit_kind = crate::protocol_muse::classify_muse_video_limit(&reason_text);
+              mgr
+                .mark_muse_video_quota_cooldown_with_reason(
+                  &app_handle,
+                  &effective_key.uuid,
+                  Some(&reason_text),
+                )
+                .await;
               if !auto_sw_enabled || switch_count >= max_switches {
                 break resolved_muse;
               }
@@ -3449,9 +3680,16 @@ impl SessionManager {
                   .and_then(|a| SessionManager::resolve_account_effective_proxy(&locked.store, a).ok().flatten())
               };
               switch_count = switch_count.saturating_add(1);
-              let _ = prog_tx.send(format!(
-                "当前账号本周视频额度已达上限，自动切换至 {next_alias} 重试..."
-              ));
+              let switch_msg = match limit_kind {
+                Some(crate::protocol_muse::MuseVideoLimitKind::Region) => {
+                  format!("当前账号/代理地区不支持视频生成，自动切换至 {next_alias} 重试...")
+                }
+                Some(crate::protocol_muse::MuseVideoLimitKind::Daily) => {
+                  format!("当前账号 24h 视频额度已达上限，自动切换至 {next_alias} 重试...")
+                }
+                _ => format!("当前账号本周视频额度已达上限，自动切换至 {next_alias} 重试..."),
+              };
+              let _ = prog_tx.send(switch_msg);
               effective_key = next_key.clone();
               effective_proxy_url = next_proxy;
               effective_cookie_header = next_cookie;
@@ -4138,14 +4376,25 @@ impl SessionManager {
         } else {
           prompt.as_str()
         };
-        Self::build_muse_direct_prompt(&locked.store.cue_direct_chats[pos].messages[..msg_idx], base_p)
-          .or_else(|| {
-            if prompt.is_empty() && !retry_atts.is_empty() {
-              Some(base_p.to_string())
-            } else {
-              None
-            }
-          })
+        let should_include_history = if key.provider_id.is_muse() {
+          locked.store.settings.muse_direct_include_history
+        } else {
+          true
+        };
+        if should_include_history {
+          Self::build_muse_direct_prompt(&locked.store.cue_direct_chats[pos].messages[..msg_idx], base_p)
+            .or_else(|| {
+              if prompt.is_empty() && !retry_atts.is_empty() {
+                Some(base_p.to_string())
+              } else {
+                None
+              }
+            })
+        } else if prompt.is_empty() && !retry_atts.is_empty() {
+          Some(base_p.to_string())
+        } else {
+          None
+        }
       } else if key.provider_id.is_cue() {
         cue_role_prof
           .as_ref()

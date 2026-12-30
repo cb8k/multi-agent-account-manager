@@ -67,6 +67,7 @@ impl XiaodouUploadKind {
     }
   }
 
+  #[allow(dead_code)]
   fn service_name(self) -> &'static str {
     match self {
       Self::Video => "vod",

@@ -338,6 +338,11 @@ impl SessionManager {
         cue_agents: Vec::new(),
         active_cue_agent_uid: None,
         video_quota_cooldown_until_ms: None,
+        video_quota_cooldown_kind: None,
+        video_quota_cooldown_reason: None,
+        video_quota_streak: 0,
+        video_completed_timestamps_ms: Vec::new(),
+        video_observed_daily_cap: None,
       };
       if new_record.proxy_pool_id.is_some() {
         if let Ok(Some(eff)) = Self::resolve_account_effective_proxy(&locked.store, &new_record) {
@@ -474,6 +479,263 @@ impl SessionManager {
     }
   }
 
+  #[cfg(desktop)]
+  async fn eval_bypass_diag_unified(
+    _app: &AppHandle,
+    want_bypass: bool,
+    enable_ipv6: bool,
+  ) -> (Option<String>, Option<String>, platform::NetworkDiag) {
+    crate::singbox_sidecar::evaluate_bypass_diag(want_bypass, enable_ipv6).await
+  }
+
+  #[cfg(mobile)]
+  async fn eval_bypass_diag_unified(
+    app: &AppHandle,
+    want_bypass: bool,
+    enable_ipv6: bool,
+  ) -> (Option<String>, Option<String>, platform::NetworkDiag) {
+    crate::singbox_sidecar::evaluate_bypass_diag(app, want_bypass, enable_ipv6).await
+  }
+
+  #[cfg(not(any(desktop, mobile)))]
+  async fn eval_bypass_diag_unified(
+    _app: &AppHandle,
+    _want_bypass: bool,
+    _enable_ipv6: bool,
+  ) -> (Option<String>, Option<String>, platform::NetworkDiag) {
+    (
+      None,
+      None,
+      platform::NetworkDiag {
+        detected_tun_iface: None,
+        physical_iface: None,
+        tun_bypass_status: "unsupported".to_string(),
+        system_proxy_url: None,
+        dns_mode: Some("local".to_string()),
+        node_endpoint: None,
+        warnings: Vec::new(),
+      },
+    )
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  async fn finalize_proxy_test_enrichment(
+    app: &AppHandle,
+    result: &mut ProxyTestResult,
+    sync_enrichment: bool,
+    test_run_id: String,
+    proxy_str: String,
+    skip_system_proxy: bool,
+    has_relay: bool,
+    relay_label: Option<String>,
+    sys_relay_url: Option<String>,
+    landing_label: Option<String>,
+    target_host: String,
+    network_diag: Option<platform::NetworkDiag>,
+    temp_guard: Option<crate::singbox_sidecar::ChildGuard>,
+  ) {
+    if !result.ok {
+      if let Some(g) = temp_guard {
+        #[cfg(mobile)]
+        {
+          let _ = tokio::task::spawn_blocking(move || drop(g)).await;
+        }
+        #[cfg(not(mobile))]
+        drop(g);
+      }
+      return;
+    }
+    if sync_enrichment {
+      let (exit_info, relay_info) = if let Some(ref sys_url) = sys_relay_url {
+        let (e, r) = tokio::join!(
+          tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            platform::probe_proxy_exit_ip(&proxy_str),
+          ),
+          tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            platform::probe_proxy_exit_ip_direct(sys_url),
+          )
+        );
+        (e.ok().flatten(), r.ok().flatten())
+      } else {
+        (
+          tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            platform::probe_proxy_exit_ip(&proxy_str),
+          )
+          .await
+          .ok()
+          .flatten(),
+          None,
+        )
+      };
+      if let Some((ip, loc)) = exit_info {
+        result.exit_ip = Some(ip.clone());
+        result.exit_location = loc;
+        let purity = tokio::time::timeout(
+          std::time::Duration::from_secs(7),
+          platform::probe_ip_purity_with_proxy(
+            &ip,
+            if proxy_str.trim().is_empty() {
+              None
+            } else {
+              Some(proxy_str.as_str())
+            },
+            skip_system_proxy,
+          ),
+        )
+        .await
+        .ok()
+        .flatten();
+        result.exit_purity = purity;
+      }
+      if let Some((ip, loc)) = relay_info {
+        result.relay_ip = Some(ip);
+        result.relay_location = loc;
+      }
+      if let Some(g) = temp_guard {
+        #[cfg(mobile)]
+        {
+          let _ = tokio::task::spawn_blocking(move || drop(g)).await;
+        }
+        #[cfg(not(mobile))]
+        drop(g);
+      }
+      return;
+    }
+    Self::spawn_proxy_test_enrichment(
+      app.clone(),
+      test_run_id,
+      proxy_str,
+      skip_system_proxy,
+      has_relay,
+      relay_label,
+      sys_relay_url,
+      landing_label,
+      target_host,
+      result.latency_ms,
+      network_diag,
+      temp_guard,
+    );
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn spawn_proxy_test_enrichment(
+    app: AppHandle,
+    test_run_id: String,
+    proxy_str: String,
+    skip_system_proxy: bool,
+    has_relay: bool,
+    relay_label: Option<String>,
+    sys_relay_url: Option<String>,
+    landing_label: Option<String>,
+    target_host: String,
+    latency_ms: u64,
+    network_diag: Option<platform::NetworkDiag>,
+    temp_guard: Option<crate::singbox_sidecar::ChildGuard>,
+  ) {
+    tauri::async_runtime::spawn(async move {
+      let _ = app.emit_to(
+        "manager",
+        "proxy-test-stage",
+        serde_json::json!({
+          "stage": "exit_ip",
+          "testRunId": test_run_id,
+          "hasRelay": has_relay,
+          "relayLabel": relay_label,
+          "landingLabel": landing_label,
+          "targetHost": target_host,
+          "latencyMs": latency_ms,
+          "networkDiag": network_diag,
+        }),
+      );
+      let (exit_info, relay_info) = if let Some(ref sys_url) = sys_relay_url {
+        let (e, r) = tokio::join!(
+          tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            platform::probe_proxy_exit_ip(&proxy_str),
+          ),
+          tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            platform::probe_proxy_exit_ip_direct(sys_url),
+          )
+        );
+        (e.ok().flatten(), r.ok().flatten())
+      } else {
+        (
+          tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            platform::probe_proxy_exit_ip(&proxy_str),
+          )
+          .await
+          .ok()
+          .flatten(),
+          None,
+        )
+      };
+      let (exit_ip, exit_location) = match exit_info {
+        Some((ip, loc)) => (Some(ip), loc),
+        None => (None, None),
+      };
+      let (relay_ip, relay_location) = match relay_info {
+        Some((ip, loc)) => (Some(ip), loc),
+        None => (None, None),
+      };
+      let purity_loading = exit_ip.is_some();
+      let _ = app.emit_to(
+        "manager",
+        "proxy-test-enrichment",
+        serde_json::json!({
+          "testRunId": test_run_id,
+          "exitIp": exit_ip,
+          "exitLocation": exit_location,
+          "relayIp": relay_ip,
+          "relayLocation": relay_location,
+          "purityLoading": purity_loading,
+        }),
+      );
+      if let Some(ip) = exit_ip.clone() {
+        let purity = tokio::time::timeout(
+          std::time::Duration::from_secs(7),
+          platform::probe_ip_purity_with_proxy(
+            &ip,
+            if proxy_str.trim().is_empty() {
+              None
+            } else {
+              Some(proxy_str.as_str())
+            },
+            skip_system_proxy,
+          ),
+        )
+        .await
+        .ok()
+        .flatten();
+        let _ = app.emit_to(
+          "manager",
+          "proxy-test-enrichment",
+          serde_json::json!({
+            "testRunId": test_run_id,
+            "exitIp": exit_ip,
+            "exitLocation": exit_location,
+            "relayIp": relay_ip,
+            "relayLocation": relay_location,
+            "exitPurity": purity,
+            "purityLoading": false,
+          }),
+        );
+      }
+      if let Some(g) = temp_guard {
+        #[cfg(mobile)]
+        {
+          let _ = tokio::task::spawn_blocking(move || drop(g)).await;
+        }
+        #[cfg(not(mobile))]
+        drop(g);
+      }
+    });
+  }
+
   #[allow(clippy::too_many_arguments)]
   pub async fn test_account_proxy(
     &self,
@@ -487,11 +749,129 @@ impl SessionManager {
     raw_proxy_relay_url: Option<&str>,
     proxy_skip_system_proxy: Option<bool>,
   ) -> Result<ProxyTestResult, String> {
+    self
+      .test_account_proxy_inner(
+        app,
+        raw_provider,
+        raw_proxy_url,
+        account_uuid,
+        proxy_pool_id,
+        proxy_pool_node_id,
+        proxy_via_relay,
+        raw_proxy_relay_url,
+        proxy_skip_system_proxy,
+        false,
+      )
+      .await
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  pub async fn check_ip_purity(
+    &self,
+    app: &AppHandle,
+    raw_ip: Option<&str>,
+    raw_provider: Option<&str>,
+    account_uuid: Option<&str>,
+    proxy_pool_id: Option<&str>,
+    proxy_pool_node_id: Option<&str>,
+  ) -> Result<platform::IpPurityReport, String> {
+    if let Some(ip) = raw_ip.map(str::trim).filter(|s| !s.is_empty()) {
+      return platform::probe_ip_purity(ip)
+        .await
+        .ok_or_else(|| format!("未能获取到 {ip} 的纯净度情报，请稍后重试"));
+    }
+    let (resolved_provider, resolved_proxy, via_relay, relay_url, skip_sys, pool_id, node_id) = {
+      let locked = self.inner.lock().await;
+      if let (Some(pid_raw), Some(uid_raw)) = (
+        raw_provider.map(str::trim).filter(|s| !s.is_empty()),
+        account_uuid.map(str::trim).filter(|s| !s.is_empty()),
+      ) {
+        let provider_id = ProviderId::parse(pid_raw).ok_or_else(|| "无效的服务标识".to_string())?;
+        let acc = locked
+          .store
+          .accounts
+          .iter()
+          .find(|a| a.provider_id == provider_id && a.uuid == uid_raw)
+          .ok_or_else(|| "未找到对应的账号记录".to_string())?;
+        (
+          pid_raw.to_string(),
+          acc.proxy_url.clone().unwrap_or_default(),
+          Some(acc.proxy_via_relay),
+          acc.proxy_relay_url.clone(),
+          Some(acc.proxy_skip_system_proxy),
+          acc.proxy_pool_id.clone(),
+          acc.proxy_pool_node_id.clone(),
+        )
+      } else {
+        let pid = raw_provider
+          .map(str::trim)
+          .filter(|s| !s.is_empty())
+          .unwrap_or("muse")
+          .to_string();
+        (
+          pid,
+          String::new(),
+          None,
+          None,
+          None,
+          proxy_pool_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+          proxy_pool_node_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        )
+      }
+    };
+    let res = self
+      .test_account_proxy_inner(
+        app,
+        &resolved_provider,
+        &resolved_proxy,
+        account_uuid,
+        pool_id.as_deref(),
+        node_id.as_deref(),
+        via_relay,
+        relay_url.as_deref(),
+        skip_sys,
+        true,
+      )
+      .await?;
+    if !res.ok {
+      return Err(res.message);
+    }
+    if let Some(report) = res.exit_purity {
+      return Ok(report);
+    }
+    let ip = res
+      .exit_ip
+      .ok_or_else(|| "节点已连通，但暂未获取到出口 IP".to_string())?;
+    let proxy_opt = if !resolved_proxy.trim().is_empty() {
+      Some(resolved_proxy.as_str())
+    } else {
+      None
+    };
+    platform::probe_ip_purity_with_proxy(&ip, proxy_opt, skip_sys.unwrap_or(false))
+      .await
+      .ok_or_else(|| format!("未能获取到出口 IP {ip} 的纯净度情报，请稍后重试"))
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  async fn test_account_proxy_inner(
+    &self,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_proxy_url: &str,
+    account_uuid: Option<&str>,
+    proxy_pool_id: Option<&str>,
+    proxy_pool_node_id: Option<&str>,
+    proxy_via_relay: Option<bool>,
+    raw_proxy_relay_url: Option<&str>,
+    proxy_skip_system_proxy: Option<bool>,
+    sync_enrichment: bool,
+  ) -> Result<ProxyTestResult, String> {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
     let entry_url = resolve_provider(&provider_id)
       .ok_or_else(|| "未找到对应的服务配置".to_string())?
       .info
       .entry_url;
+    let test_run_id = format!("at-{}", now_ms());
 
     let clean_pool_id = proxy_pool_id.map(str::trim).filter(|s| !s.is_empty());
     let clean_pref_node_id = proxy_pool_node_id.map(str::trim).filter(|s| !s.is_empty());
@@ -578,15 +958,61 @@ impl SessionManager {
           enable_ipv6,
         } => {
           let route_tag = format!("池「{}」· {} (固定)", pool_name, node.name);
-          return crate::singbox_sidecar::probe_subscription_node_temp(
+          let (bypass_iface, bypass_dns, mut diag) =
+            Self::eval_bypass_diag_unified(app, bypass_tun, enable_ipv6).await;
+          diag.node_endpoint = Some(format!(
+            "{} · {}:{}",
+            node.protocol.to_ascii_uppercase(),
+            node.server,
+            node.port
+          ));
+          let target_host = Url::parse(&entry_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default();
+          let _ = app.emit_to(
+            "manager",
+            "proxy-test-stage",
+            serde_json::json!({
+              "stage": "landing",
+              "testRunId": test_run_id,
+              "hasRelay": false,
+              "landingLabel": node.name,
+              "targetHost": target_host,
+              "networkDiag": diag,
+            }),
+          );
+          let (mut result, local_proxy, guard) =
+            crate::singbox_sidecar::probe_subscription_node_temp_with_guard(
+              app,
+              &node,
+              &entry_url,
+              bypass_iface.as_deref(),
+              bypass_dns.as_deref(),
+              enable_ipv6,
+              &route_tag,
+            )
+            .await?;
+          result.test_run_id = Some(test_run_id.clone());
+          result.network_diag = Some(diag.clone());
+          let landing_label = result.landing_label.clone();
+          Self::finalize_proxy_test_enrichment(
             app,
-            &node,
-            &entry_url,
-            bypass_tun,
-            enable_ipv6,
-            &route_tag,
+            &mut result,
+            sync_enrichment,
+            test_run_id,
+            local_proxy,
+            true,
+            false,
+            None,
+            None,
+            landing_label,
+            target_host,
+            Some(diag),
+            guard,
           )
           .await;
+          return Ok(result);
         }
         PoolProbeResolution::NeedsRuntimeSync => {
           self.sync_singbox_runtime(app).await?;
@@ -659,27 +1085,59 @@ impl SessionManager {
         node_name,
         if pinned { "固定" } else { "自动" }
       );
+      let (pool_bypass_tun, enable_ipv6, node_endpoint) = {
+        let locked = self.inner.lock().await;
+        let pool_opt = clean_pool_id.and_then(|pid| locked.store.proxy_pools.iter().find(|p| p.id == pid));
+        let bt = pool_opt.is_some_and(|p| p.bypass_tun);
+        let ep = pool_opt.and_then(|p| {
+          let nid = clean_pref_node_id?;
+          let n = p.subscription_nodes.iter().find(|sn| sn.id == nid)?;
+          Some(format!("{} · {}:{}", n.protocol.to_ascii_uppercase(), n.server, n.port))
+        });
+        (bt, locked.store.settings.relay_proxy.enable_ipv6, ep)
+      };
+      let (_bi, _bd, mut diag) =
+        Self::eval_bypass_diag_unified(app, pool_bypass_tun, enable_ipv6).await;
+      diag.node_endpoint = node_endpoint;
+      let target_host = Url::parse(&entry_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default();
+      let _ = app.emit_to(
+        "manager",
+        "proxy-test-stage",
+        serde_json::json!({
+          "stage": "landing",
+          "testRunId": test_run_id,
+          "hasRelay": false,
+          "landingLabel": node_name,
+          "targetHost": target_host,
+          "networkDiag": diag,
+        }),
+      );
       let proxy_str = candidate_url.to_string();
       let mut result = platform::test_account_proxy(&entry_url, &proxy_str).await?;
-      let exit_info = if result.ok {
-        platform::probe_proxy_exit_ip(&proxy_str).await
-      } else {
-        None
-      };
+      result.landing_label = Some(node_name.clone());
       result.route_label = Some(route_tag.clone());
-      if let Some((ip, loc)) = exit_info {
-        let loc_part = loc
-          .as_ref()
-          .map(|l| format!(" ({l})"))
-          .unwrap_or_default();
-        result.exit_ip = Some(ip.clone());
-        result.exit_location = loc;
-        result.message = format!("{route_tag} · {} · 出口 IP {ip}{loc_part}", result.message);
-      } else if result.ok {
-        result.message = format!("{route_tag} · {} · 出口 IP 获取超时", result.message);
-      } else {
-        result.message = format!("{route_tag} · {}", result.message);
-      }
+      result.message = format!("{route_tag} · {}", result.message);
+      result.test_run_id = Some(test_run_id.clone());
+      result.network_diag = Some(diag.clone());
+      Self::finalize_proxy_test_enrichment(
+        app,
+        &mut result,
+        sync_enrichment,
+        test_run_id,
+        proxy_str,
+        false,
+        false,
+        None,
+        None,
+        Some(node_name),
+        target_host,
+        Some(diag),
+        None,
+      )
+      .await;
       return Ok(result);
     }
 
@@ -714,7 +1172,7 @@ impl SessionManager {
       .is_some_and(|u| matches!(u.scheme(), "socks5" | "socks5h"));
     let sys_pre_proxy = parsed_single
       .as_ref()
-      .and_then(crate::proxy_bridge::detect_system_proxy_for_socks5);
+      .and_then(crate::proxy_bridge::detect_system_proxy_for_upstream);
 
     if proxy_via_relay.unwrap_or(false) && !resolved.trim().is_empty() {
       let (bypass_tun, enable_ipv6, global_relay_spec) = {
@@ -736,19 +1194,70 @@ impl SessionManager {
             outbound: ob,
             bypass_tun,
             label,
+            dns_servers: Vec::new(),
           })
         }
         None => global_relay_spec,
       };
       if let Some(relay_spec) = relay_spec {
-        return crate::singbox_sidecar::probe_chained_proxy_temp(
+        let (bypass_iface, bypass_dns, mut diag) =
+          Self::eval_bypass_diag_unified(app, relay_spec.bypass_tun, enable_ipv6).await;
+        if let Some(ref u) = parsed_single {
+          let host = u.host_str().unwrap_or("");
+          let port = u.port_or_known_default().unwrap_or(0);
+          let proto = u.scheme().to_ascii_uppercase();
+          if !host.is_empty() && port > 0 {
+            diag.node_endpoint = Some(format!("{proto} · {host}:{port}"));
+          }
+        }
+        let target_host = Url::parse(&entry_url)
+          .ok()
+          .and_then(|u| u.host_str().map(str::to_string))
+          .unwrap_or_default();
+        let _ = app.emit_to(
+          "manager",
+          "proxy-test-stage",
+          serde_json::json!({
+            "stage": "relay",
+            "testRunId": test_run_id,
+            "hasRelay": true,
+            "relayLabel": relay_spec.label,
+            "landingLabel": parsed_single.as_ref().and_then(|u| u.host_str().map(|h| match u.port() { Some(p) => format!("{h}:{p}"), None => h.to_string() })).unwrap_or_else(|| "落地代理".to_string()),
+            "targetHost": target_host,
+            "networkDiag": diag,
+          }),
+        );
+        let (mut result, local_proxy, guard) =
+          crate::singbox_sidecar::probe_chained_proxy_temp_with_guard(
+            app,
+            &relay_spec,
+            &resolved,
+            &entry_url,
+            enable_ipv6,
+            bypass_iface.as_deref(),
+            bypass_dns.as_deref(),
+          )
+          .await?;
+        result.test_run_id = Some(test_run_id.clone());
+        result.network_diag = Some(diag.clone());
+        let landing_label = result.landing_label.clone();
+        Self::finalize_proxy_test_enrichment(
           app,
-          &relay_spec,
-          &resolved,
-          &entry_url,
-          enable_ipv6,
+          &mut result,
+          sync_enrichment,
+          test_run_id,
+          local_proxy,
+          true,
+          true,
+          Some(relay_spec.label.clone()),
+          None,
+          landing_label,
+          target_host,
+          Some(diag),
+          guard,
         )
         .await;
+        return Ok(result);
       }
       if !is_socks5_single || sys_pre_proxy.is_none() {
         return Err("请填写账号前置线路代理或在「代理池」中启用全局前置线路代理（SOCKS5 模式未配置前置时可关闭此项以默认走系统代理）".to_string());
@@ -769,12 +1278,10 @@ impl SessionManager {
       .map(|u| u.as_str())
       .unwrap_or(resolved.as_str());
 
-    let mut result = platform::test_account_proxy(&entry_url, test_proxy_str).await?;
-    let exit_info = if result.ok {
-      platform::probe_proxy_exit_ip(test_proxy_str).await
-    } else {
-      None
-    };
+    let target_host = Url::parse(&entry_url)
+      .ok()
+      .and_then(|u| u.host_str().map(str::to_string))
+      .unwrap_or_default();
     let landing_target = parsed_single
       .as_ref()
       .and_then(|u| {
@@ -784,26 +1291,84 @@ impl SessionManager {
         })
       })
       .unwrap_or_else(|| "落地".to_string());
+    let landing_proto = parsed_single
+      .as_ref()
+      .map(|u| match u.scheme() {
+        "socks5" | "socks5h" | "socks" => "SOCKS5",
+        "https" => "HTTPS",
+        _ => "HTTP",
+      })
+      .unwrap_or("代理");
+    let has_sys_relay = !skip_sys && sys_pre_proxy.is_some();
+    let sys_relay_label = sys_pre_proxy.as_ref().map(|sys| {
+      let sys_host = sys.host_str().unwrap_or("system");
+      let sys_port = sys.port_or_known_default().unwrap_or(0);
+      format!("系统代理({sys_host}:{sys_port})")
+    });
+    let (_, _, mut diag) = Self::eval_bypass_diag_unified(app, false, false).await;
+    if has_sys_relay {
+      diag.system_proxy_url = sys_pre_proxy.as_ref().map(|u| {
+        let host = u.host_str().unwrap_or("system");
+        let port = u.port_or_known_default().unwrap_or(0);
+        format!("{}://{host}:{port}", u.scheme())
+      });
+    }
+    if parsed_single.is_some() {
+      diag.node_endpoint = Some(format!("{landing_proto} · {landing_target}"));
+    }
+    if has_sys_relay {
+      let _ = app.emit_to(
+        "manager",
+        "proxy-test-stage",
+        serde_json::json!({
+          "stage": "relay",
+          "testRunId": test_run_id,
+          "hasRelay": true,
+          "relayLabel": sys_relay_label,
+          "landingLabel": landing_target,
+          "targetHost": target_host,
+          "networkDiag": diag,
+        }),
+      );
+    } else {
+      let _ = app.emit_to(
+        "manager",
+        "proxy-test-stage",
+        serde_json::json!({
+          "stage": "landing",
+          "testRunId": test_run_id,
+          "hasRelay": false,
+          "landingLabel": landing_target,
+          "targetHost": target_host,
+          "networkDiag": diag,
+        }),
+      );
+    }
+    let mut result = platform::test_account_proxy(&entry_url, test_proxy_str).await?;
+    if has_sys_relay {
+      result.relay_label = sys_relay_label.clone();
+    }
+    result.landing_label = Some(landing_target.clone());
     let socks_route_tag = if skip_sys && parsed_single.is_some() {
       if is_socks5_single {
         Some(format!("直连 → SOCKS5({landing_target})（无前置代理）"))
       } else {
         Some(format!("直连 → {landing_target}（无前置代理）"))
       }
-    } else if is_socks5_single {
-      if let Some(ref sys) = sys_pre_proxy {
-        let sys_host = sys.host_str().unwrap_or("system");
-        let sys_port = sys.port_or_known_default().unwrap_or(0);
-        if proxy_via_relay.unwrap_or(false) {
-          Some(format!(
-            "未配全局前置，已走系统代理({sys_host}:{sys_port}) → SOCKS5({landing_target})"
-          ))
-        } else {
-          Some(format!("系统代理({sys_host}:{sys_port}) → SOCKS5({landing_target})"))
-        }
+    } else if let Some(ref sys) = sys_pre_proxy {
+      let sys_host = sys.host_str().unwrap_or("system");
+      let sys_port = sys.port_or_known_default().unwrap_or(0);
+      if proxy_via_relay.unwrap_or(false) && is_socks5_single {
+        Some(format!(
+          "未配全局前置，已走系统代理({sys_host}:{sys_port}) → {landing_proto}({landing_target})"
+        ))
       } else {
-        Some(format!("直连 → SOCKS5({landing_target})（未检测到系统代理）"))
+        Some(format!(
+          "系统代理({sys_host}:{sys_port}) → {landing_proto}({landing_target})"
+        ))
       }
+    } else if is_socks5_single {
+      Some(format!("直连 → SOCKS5({landing_target})（未检测到系统代理）"))
     } else {
       None
     };
@@ -811,17 +1376,28 @@ impl SessionManager {
       result.route_label = Some(tag.clone());
       result.message = format!("{tag} · {}", result.message);
     }
-    if let Some((ip, loc)) = exit_info {
-      let loc_part = loc
-        .as_ref()
-        .map(|l| format!(" ({l})"))
-        .unwrap_or_default();
-      result.exit_ip = Some(ip.clone());
-      result.exit_location = loc;
-      result.message = format!("{} · 出口 IP {ip}{loc_part}", result.message);
-    } else if result.ok {
-      result.message = format!("{} · 出口 IP 获取超时", result.message);
-    }
+    result.test_run_id = Some(test_run_id.clone());
+    result.network_diag = Some(diag.clone());
+    Self::finalize_proxy_test_enrichment(
+      app,
+      &mut result,
+      sync_enrichment,
+      test_run_id,
+      test_proxy_str.to_string(),
+      skip_sys,
+      has_sys_relay,
+      if has_sys_relay { sys_relay_label } else { None },
+      if has_sys_relay {
+        sys_pre_proxy.as_ref().map(|u| u.to_string())
+      } else {
+        None
+      },
+      Some(landing_target),
+      target_host,
+      Some(diag),
+      None,
+    )
+    .await;
     Ok(result)
   }
 
@@ -954,6 +1530,12 @@ impl SessionManager {
     if (proxy_changed || timezone_changed) && !locked.conflicts.is_empty() {
       return Err("请先处理 UUID 归属冲突后再修改代理或时区".to_string());
     }
+    if proxy_changed && updated.video_quota_cooldown_kind.as_deref() == Some("region") {
+      updated.video_quota_cooldown_until_ms = None;
+      updated.video_quota_cooldown_kind = None;
+      updated.video_quota_cooldown_reason = None;
+      updated.video_quota_streak = 0;
+    }
     if updated == locked.store.accounts[index] {
       return Ok(Self::snapshot_from_locked(&locked));
     }
@@ -961,6 +1543,12 @@ impl SessionManager {
     if let Err(err) = locked.persist_metadata() {
       locked.store.accounts[index] = previous;
       return Err(err);
+    }
+    if locked.store.accounts[index].proxy_pool_id.is_some() {
+      crate::proxy_bridge::set_account_pool_skip_system_proxy(
+        &locked.store.accounts[index].uuid,
+        locked.store.accounts[index].proxy_skip_system_proxy,
+      );
     }
 
     #[cfg(desktop)]
@@ -1560,10 +2148,18 @@ impl SessionManager {
     if !has_nonempty_manual && !has_active_sub {
       return Err("请至少输入一条有效代理地址或勾选至少 1 个订阅节点".to_string());
     }
-    let effective_ipv6 = if let Some(v) = enable_ipv6 {
-      v
-    } else {
-      self.inner.lock().await.store.settings.relay_proxy.enable_ipv6
+    let (effective_ipv6, relay_spec) = {
+      let locked = self.inner.lock().await;
+      let ipv6 = enable_ipv6.unwrap_or(locked.store.settings.relay_proxy.enable_ipv6);
+      let relay = if locked.store.settings.relay_proxy.enabled {
+        crate::singbox_sidecar::resolve_relay_outbound(
+          &locked.store.settings.relay_proxy,
+          &locked.store.proxy_pools,
+        )
+      } else {
+        None
+      };
+      (ipv6, relay)
     };
     let proxies = if has_nonempty_manual {
       Self::expand_proxy_pool_entries(raw_proxies)?
@@ -1579,12 +2175,6 @@ impl SessionManager {
         direct_proxies.push(p);
       }
     }
-    #[cfg(mobile)]
-    {
-      let mut all_nodes = sub_nodes.clone();
-      all_nodes.extend(singbox_manual_nodes.clone());
-      crate::singbox_sidecar::validate_subscription_nodes(&all_nodes, effective_ipv6).await?;
-    }
     let trimmed_provider = raw_provider.trim();
     let (pid_str, target_url): (String, Option<String>) =
       if trimmed_provider.is_empty() || trimmed_provider.eq_ignore_ascii_case("generic") {
@@ -1597,48 +2187,149 @@ impl SessionManager {
           .filter(|u| !u.trim().is_empty());
         (provider_id.as_str().to_string(), entry_url)
       };
-    let sem = Arc::new(tokio::sync::Semaphore::new(12));
-    let mut tasks = Vec::with_capacity(direct_proxies.len());
-    for proxy in direct_proxies {
-      let resolved = platform::resolve_proxy_url_template(&proxy, &pid_str, "probe000", Some("probe"));
-      let permit_sem = Arc::clone(&sem);
-      let target_owned = target_url.clone();
-      tasks.push(tokio::spawn(async move {
-        let _permit = permit_sem.acquire_owned().await;
-        match platform::test_proxy_node_for_target(&resolved, target_owned.as_deref()).await {
-          Ok(res) => ProxyPoolNodeTestResult {
+    let total_probe_count = direct_proxies.len()
+      + sub_nodes.iter().filter(|n| n.enabled).count()
+      + singbox_manual_nodes.len();
+    let progress_ctx = crate::singbox_sidecar::PoolTestProgressCtx {
+      run_id: format!("pt-{}", now_ms()),
+      total: total_probe_count,
+      completed: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let want_pool_bypass = (has_active_sub || !singbox_manual_nodes.is_empty()) && bypass_tun
+      || relay_spec.as_ref().is_some_and(|r| r.bypass_tun);
+    let (bypass_iface, bypass_dns, pool_diag) =
+      Self::eval_bypass_diag_unified(app, want_pool_bypass, effective_ipv6).await;
+    let _ = app.emit_to(
+      "manager",
+      "proxy-pool-test-progress",
+      serde_json::json!({
+        "runId": progress_ctx.run_id,
+        "phase": "start",
+        "total": progress_ctx.total,
+        "completed": 0,
+        "networkDiag": pool_diag,
+      }),
+    );
+
+    let mut results: Vec<ProxyPoolNodeTestResult> = Vec::with_capacity(direct_proxies.len());
+    let chained_outcome = if !direct_proxies.is_empty() {
+      if let Some(ref rs) = relay_spec {
+        let pairs: Vec<(String, String)> = direct_proxies
+          .iter()
+          .map(|proxy| {
+            let resolved =
+              platform::resolve_proxy_url_template(proxy, &pid_str, "probe000", Some("probe"));
+            (proxy.clone(), resolved)
+          })
+          .collect();
+        Some(
+          crate::singbox_sidecar::test_chained_proxies_temp_with_diag(
+            app,
+            rs,
+            &pairs,
+            if rs.bypass_tun { bypass_iface.as_deref() } else { None },
+            if rs.bypass_tun { bypass_dns.as_deref() } else { None },
+            effective_ipv6,
+            target_url.as_deref(),
+            Some(&progress_ctx),
+          )
+          .await?,
+        )
+      } else {
+        None
+      }
+    } else {
+      Some(Vec::new())
+    };
+    if let Some(chained_items) = chained_outcome {
+      for (proxy, outcome) in chained_items {
+        match outcome {
+          Ok((ms, msg)) => results.push(ProxyPoolNodeTestResult {
             node_id: None,
             proxy,
-            ok: res.ok,
-            latency_ms: res.latency_ms,
-            message: res.message,
-          },
-          Err(err) => ProxyPoolNodeTestResult {
+            ok: true,
+            latency_ms: ms,
+            message: msg,
+          }),
+          Err(err) => results.push(ProxyPoolNodeTestResult {
             node_id: None,
             proxy,
             ok: false,
             latency_ms: 0,
             message: err,
-          },
+          }),
         }
-      }));
-    }
-    let mut results = Vec::with_capacity(tasks.len());
-    for task in tasks {
-      if let Ok(item) = task.await {
-        results.push(item);
+      }
+    } else {
+      let sem = Arc::new(tokio::sync::Semaphore::new(16));
+      let mut tasks = Vec::with_capacity(direct_proxies.len());
+      for proxy in direct_proxies {
+        let resolved = platform::resolve_proxy_url_template(&proxy, &pid_str, "probe000", Some("probe"));
+        let permit_sem = Arc::clone(&sem);
+        let target_owned = target_url.clone();
+        let app_item = app.clone();
+        let progress_item = progress_ctx.clone();
+        tasks.push(tokio::spawn(async move {
+          let _permit = permit_sem.acquire_owned().await;
+          let item = match platform::test_proxy_node_for_target_with_options(
+            &resolved,
+            target_owned.as_deref(),
+            false,
+          )
+          .await
+          {
+            Ok(res) => ProxyPoolNodeTestResult {
+              node_id: None,
+              proxy,
+              ok: res.ok,
+              latency_ms: res.latency_ms,
+              message: res.message,
+            },
+            Err(err) => ProxyPoolNodeTestResult {
+              node_id: None,
+              proxy,
+              ok: false,
+              latency_ms: 0,
+              message: err,
+            },
+          };
+          let done = progress_item.completed.fetch_add(1, Ordering::SeqCst) + 1;
+          let _ = app_item.emit_to(
+            "manager",
+            "proxy-pool-test-progress",
+            serde_json::json!({
+              "runId": progress_item.run_id,
+              "phase": "item",
+              "total": progress_item.total,
+              "completed": done.min(progress_item.total),
+              "nodeId": serde_json::Value::Null,
+              "proxy": item.proxy,
+              "ok": item.ok,
+              "latencyMs": item.latency_ms,
+              "message": item.message,
+            }),
+          );
+          item
+        }));
+      }
+      for task in tasks {
+        if let Ok(item) = task.await {
+          results.push(item);
+        }
       }
     }
 
     if has_active_sub || !singbox_manual_nodes.is_empty() {
       let mut temp_nodes = sub_nodes;
       temp_nodes.extend(singbox_manual_nodes);
-      let sub_res = crate::singbox_sidecar::test_subscription_nodes_temp(
+      let sub_res = crate::singbox_sidecar::test_subscription_nodes_temp_with_diag(
         app,
         &temp_nodes,
-        bypass_tun,
+        if bypass_tun { bypass_iface.as_deref() } else { None },
+        if bypass_tun { bypass_dns.as_deref() } else { None },
         effective_ipv6,
         target_url.as_deref(),
+        Some(&progress_ctx),
       )
       .await?;
       for (node_id, label, outcome) in sub_res {
@@ -1662,6 +2353,16 @@ impl SessionManager {
         }
       }
     }
+    let _ = app.emit_to(
+      "manager",
+      "proxy-pool-test-progress",
+      serde_json::json!({
+        "runId": progress_ctx.run_id,
+        "phase": "done",
+        "total": progress_ctx.total,
+        "completed": progress_ctx.total,
+      }),
+    );
     Ok(results)
   }
 
@@ -2055,7 +2756,7 @@ impl SessionManager {
       let json = platform::format_exported_cookies_json(&specs, (now_ms() / 1000) as i64);
       platform::write_cookie_clipboard(app, json).await
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
       let allowed_hosts = spec.cookie_hosts();
       drop(locked);
@@ -2106,7 +2807,7 @@ impl SessionManager {
       let json = platform::format_exported_cookies_json(&specs, (now_ms() / 1000) as i64);
       platform::mobile::copy_profile_cookie(app, &key.uuid, url.as_str(), Some(json)).await
     }
-    #[cfg(not(any(target_os = "macos", windows, mobile)))]
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux", mobile)))]
     {
       drop(locked);
       let _ = (app, url);
@@ -2121,6 +2822,44 @@ impl SessionManager {
   }
 
   #[cfg(windows)]
+  pub(super) async fn read_windows_webview_cookies(
+    webview: tauri::Webview,
+    url: Url,
+  ) -> Result<(String, platform::CookieExpirySummary), String> {
+    let host = url.host_str().unwrap_or("").trim().to_ascii_lowercase();
+    let allowed_hosts = if host.is_empty() {
+      Vec::new()
+    } else {
+      vec![host]
+    };
+    let specs = platform::read_windows_cookie_specs(&webview, allowed_hosts).await?;
+    let current_ms = now_ms();
+    let mut pairs = Vec::with_capacity(specs.len());
+    let mut metas = Vec::with_capacity(specs.len());
+    for spec in specs {
+      let name = spec.name.trim();
+      if name.is_empty() {
+        continue;
+      }
+      let (session_only, expires_at_ms) = match spec.max_age_secs {
+        None => (true, None),
+        Some(secs) if secs > 0 => (false, Some(current_ms.saturating_add((secs as u64).saturating_mul(1000)))),
+        Some(_) => continue,
+      };
+      metas.push(platform::CookieMeta {
+        name: name.to_string(),
+        http_only: spec.http_only,
+        session_only,
+        expires_at_ms,
+      });
+      pairs.push(format!("{name}={}", spec.value));
+    }
+    let header = pairs.join("; ");
+    let summary = platform::summarize_cookie_expiry(&metas, current_ms);
+    Ok((header, summary))
+  }
+
+  #[cfg(target_os = "linux")]
   pub(super) async fn read_windows_webview_cookies(
     webview: tauri::Webview,
     url: Url,
@@ -2159,7 +2898,7 @@ impl SessionManager {
       .map_err(|_| "读取账号 Cookie 中断".to_string())?
   }
 
-  #[cfg(windows)]
+  #[cfg(any(windows, target_os = "linux"))]
   pub(super) async fn resolve_or_create_windows_cookie_webview(
     &self,
     app: &AppHandle,
@@ -2171,7 +2910,7 @@ impl SessionManager {
       .await
   }
 
-  #[cfg(windows)]
+  #[cfg(any(windows, target_os = "linux"))]
   async fn resolve_or_create_windows_cookie_webview_inner(
     &self,
     app: &AppHandle,
@@ -2196,7 +2935,9 @@ impl SessionManager {
           .iter()
           .find(|account| account.provider_id == key.provider_id && account.uuid == key.uuid)
           .ok_or_else(|| "未找到可用的账号".to_string())?;
-        Self::resolve_account_effective_proxy(&locked.store, account)?
+        Self::resolve_account_effective_proxy(&locked.store, account)
+          .ok()
+          .flatten()
       };
       (p_dir, existing_wv, proxy_opt)
     };
@@ -2226,6 +2967,7 @@ impl SessionManager {
     let window = app.get_window("main").ok_or_else(|| "主窗口不存在".to_string())?;
     let (position, size) = Self::initial_hidden_child_rect(&window);
     let instance_id = self.view_counter.fetch_add(1, Ordering::SeqCst);
+    #[cfg(windows)]
     let webview = platform::create_windows_account_webview(&window, &profile_dir, position, size, || {
       let builder = tauri::webview::WebviewBuilder::new(
         format!("{label_prefix}-{instance_id}"),
@@ -2236,11 +2978,29 @@ impl SessionManager {
       .focused(false);
       platform::with_windows_account_proxy(builder, proxy.as_ref(), &app.config().identifier)
     }).await?;
+    #[cfg(target_os = "linux")]
+    let webview = {
+      let mut builder = tauri::webview::WebviewBuilder::new(
+        format!("{label_prefix}-{instance_id}"),
+        tauri::WebviewUrl::External("about:blank".parse().expect("valid blank url")),
+      )
+      .data_directory(profile_dir.clone())
+      .on_navigation(|url| url.as_str() == "about:blank")
+      .focused(false);
+      if let Some(ref upstream) = proxy {
+        if let Ok(local_http) = crate::proxy_bridge::resolve_local_http_proxy(upstream) {
+          builder = builder.proxy_url(local_http);
+        }
+      }
+      window
+        .add_child(builder, position, size)
+        .map_err(|err| format!("创建 Linux Cookie 读取视图失败: {err}"))?
+    };
     let _ = webview.hide();
     Ok(Some((profile_dir, uuid, webview, Some(permit))))
   }
 
-  #[cfg(windows)]
+  #[cfg(any(windows, target_os = "linux"))]
   pub(super) async fn read_windows_cookies_for_url(
     &self,
     app: &AppHandle,
@@ -2260,13 +3020,26 @@ impl SessionManager {
     }
     .await;
     if permit.is_some() {
-      let _ = webview.close();
+      #[cfg(windows)]
+      {
+        let wv_close = webview.clone();
+        let _ = app.run_on_main_thread(move || {
+          let _ = wv_close.close();
+        });
+        if result.is_err() {
+          tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
+      }
+      #[cfg(not(windows))]
+      {
+        let _ = webview.close();
+      }
     }
     drop(permit);
     result
   }
 
-  #[cfg(windows)]
+  #[cfg(any(windows, target_os = "linux"))]
   pub(super) async fn read_windows_cookie_specs_for_hosts(
     &self,
     app: &AppHandle,
@@ -2278,7 +3051,7 @@ impl SessionManager {
       .await
   }
 
-  #[cfg(windows)]
+  #[cfg(any(windows, target_os = "linux"))]
   pub(super) async fn read_windows_cookie_specs_for_hosts_with_spawn(
     &self,
     app: &AppHandle,
@@ -2295,18 +3068,35 @@ impl SessionManager {
 
     let result = async {
       platform::verify_desktop_profile_binding(&webview, uuid, &profile_dir).await?;
-      platform::read_windows_cookie_specs(&webview, allowed_hosts).await
+      #[cfg(windows)]
+      let res = platform::read_windows_cookie_specs(&webview, allowed_hosts).await;
+      #[cfg(target_os = "linux")]
+      let res = platform::read_linux_cookie_specs(&webview, allowed_hosts).await;
+      res
     }
     .await;
 
     if permit.is_some() {
-      let _ = webview.close();
+      #[cfg(windows)]
+      {
+        let wv_close = webview.clone();
+        let _ = app.run_on_main_thread(move || {
+          let _ = wv_close.close();
+        });
+        if result.is_err() {
+          tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
+      }
+      #[cfg(not(windows))]
+      {
+        let _ = webview.close();
+      }
     }
     drop(permit);
     result
   }
 
-  #[cfg_attr(not(windows), allow(dead_code))]
+  #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
   pub(super) fn save_deferred_windows_cookies(
     profile_dir: &Path,
     specs: &[platform::ImportedCookieSpec],
@@ -2335,7 +3125,7 @@ impl SessionManager {
     Ok(())
   }
 
-  #[cfg_attr(not(windows), allow(dead_code))]
+  #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
   pub(super) fn load_deferred_windows_cookies(
     profile_dir: &Path,
   ) -> Option<DeferredWindowsCookieImport> {
@@ -2349,7 +3139,7 @@ impl SessionManager {
     let _ = std::fs::remove_file(profile_dir.join(DEFERRED_WINDOWS_COOKIES_FILE));
   }
 
-  #[cfg_attr(not(windows), allow(dead_code))]
+  #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
   pub(super) fn build_cookie_header_for_hosts(
     specs: &[platform::ImportedCookieSpec],
     cookie_hosts: &[String],
@@ -2385,7 +3175,7 @@ impl SessionManager {
       .join("; ")
   }
 
-  #[cfg(windows)]
+  #[cfg(any(windows, target_os = "linux"))]
   pub(super) async fn flush_deferred_windows_cookies_to_webview(
     &self,
     key: &AccountKey,
@@ -2395,7 +3185,13 @@ impl SessionManager {
     let Some(deferred) = Self::load_deferred_windows_cookies(profile_dir) else {
       return;
     };
-    match platform::write_windows_cookie_specs(webview, &deferred.specs, &deferred.clear_hosts).await {
+    #[cfg(windows)]
+    let write_res =
+      platform::write_windows_cookie_specs(webview, &deferred.specs, &deferred.clear_hosts).await;
+    #[cfg(target_os = "linux")]
+    let write_res =
+      platform::write_linux_cookie_specs(webview, &deferred.specs, &deferred.clear_hosts).await;
+    match write_res {
       Ok(()) => {
         Self::clear_deferred_windows_cookies(profile_dir);
         let base_key = base_account_key(key);
@@ -2495,9 +3291,20 @@ impl SessionManager {
             platform::with_windows_account_proxy(build(), proxy.as_ref(), &app.config().identifier)
           }).await?;
           #[cfg(not(windows))]
-          let temp_wv = window
-            .add_child(build(), position, size)
-            .map_err(|_| "无法创建 Cookie 导入视图，请重试".to_string())?;
+          let temp_wv = {
+            let mut b = build();
+            #[cfg(target_os = "linux")]
+            if let Some(ref upstream) = proxy {
+              if let Ok(local_http) = crate::proxy_bridge::resolve_local_http_proxy(upstream) {
+                b = b.proxy_url(local_http);
+              }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = &proxy;
+            window
+              .add_child(b, position, size)
+              .map_err(|_| "无法创建 Cookie 导入视图，请重试".to_string())?
+          };
           let _ = temp_wv.hide();
           (temp_wv, true)
         }
@@ -2531,7 +3338,7 @@ impl SessionManager {
           }
         }
         tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
           if created_temp {
             if let Ok((_, summary)) = Self::read_windows_webview_cookies(wv.clone(), url.clone()).await
@@ -3532,34 +4339,152 @@ impl SessionManager {
   }
 
   pub async fn mark_muse_video_quota_cooldown(&self, app: &AppHandle, uuid: &str) -> u64 {
+    self.mark_muse_video_quota_cooldown_with_reason(app, uuid, None).await
+  }
+
+  pub async fn mark_muse_video_quota_cooldown_with_reason(
+    &self,
+    app: &AppHandle,
+    uuid: &str,
+    reason: Option<&str>,
+  ) -> u64 {
     let target_uuid = normalize_uuid(uuid).unwrap_or_else(|| uuid.trim().to_ascii_lowercase());
     let now = now_ms();
     let (until_ms, snap_opt) = {
       let mut locked = self.inner.lock().await;
-      let hours = locked.store.settings.muse_video_cooldown_hours.clamp(1, 168) as u64;
-      let until = now.saturating_add(hours * 3_600_000);
+      let configured_hours = locked.store.settings.muse_video_cooldown_hours.clamp(1, 168) as u64;
+      let configured_ms = configured_hours * 3_600_000;
+      let limit_kind = reason.and_then(crate::protocol_muse::classify_muse_video_limit);
+      let sanitized_reason = reason.and_then(sanitize_video_cooldown_reason);
+      let mut until_out = now.saturating_add(configured_ms);
       let mut changed = false;
       for acc in &mut locked.store.accounts {
         if acc.provider_id.is_muse() && acc.uuid == target_uuid {
-          if acc.video_quota_cooldown_until_ms.unwrap_or(0) < until {
-            acc.video_quota_cooldown_until_ms = Some(until);
-            changed = true;
+          let pruned = prune_video_timestamps(&acc.video_completed_timestamps_ms, now);
+          if pruned != acc.video_completed_timestamps_ms {
+            acc.video_completed_timestamps_ms = pruned;
           }
+          let (cnt_24h, oldest_24h) = video_24h_stats(&acc.video_completed_timestamps_ms, now);
+          let (until, kind_str) = match limit_kind {
+            Some(crate::protocol_muse::MuseVideoLimitKind::Region) => {
+              (now.saturating_add(12 * 3_600_000), "region")
+            }
+            Some(crate::protocol_muse::MuseVideoLimitKind::Weekly) => {
+              acc.video_quota_streak = acc.video_quota_streak.saturating_add(1);
+              let week_ms = 7 * 86_400_000u64;
+              let parsed = parse_muse_weekly_reset_ms(
+                acc.quota_detail.as_ref().and_then(|d| d.plan_subtext.as_deref()),
+                now,
+              );
+              let target = parsed
+                .unwrap_or_else(|| now.saturating_add(week_ms))
+                .clamp(now.saturating_add(1_800_000), now.saturating_add(week_ms));
+              (target, "weekly")
+            }
+            Some(crate::protocol_muse::MuseVideoLimitKind::Daily) => {
+              acc.video_quota_streak = acc.video_quota_streak.saturating_add(1);
+              if cnt_24h >= 1 {
+                let obs = cnt_24h.min(u16::MAX as usize) as u16;
+                if acc.video_observed_daily_cap != Some(obs) {
+                  acc.video_observed_daily_cap = Some(obs);
+                }
+              }
+              let rolling_wake = oldest_24h
+                .map(|ts| ts.saturating_add(86_400_000 + 300_000))
+                .unwrap_or(0);
+              let max_cap = configured_ms.max(6 * 3_600_000);
+              let esc_ms = [3_600_000u64, 7_200_000, 14_400_000, 21_600_000]
+                [usize::from(acc.video_quota_streak.saturating_sub(1).min(3))];
+              let target = if acc.video_quota_streak == 1 && rolling_wake > now {
+                rolling_wake.clamp(now.saturating_add(1_800_000), now.saturating_add(max_cap))
+              } else {
+                now
+                  .saturating_add(esc_ms)
+                  .max(rolling_wake)
+                  .min(now.saturating_add(max_cap))
+              };
+              (target, "daily")
+            }
+            None => {
+              acc.video_quota_streak = acc.video_quota_streak.saturating_add(1);
+              if cnt_24h >= 1 {
+                let obs = cnt_24h.min(u16::MAX as usize) as u16;
+                if acc.video_observed_daily_cap != Some(obs) {
+                  acc.video_observed_daily_cap = Some(obs);
+                }
+              }
+              (now.saturating_add(configured_ms), "daily")
+            }
+          };
+          until_out = until;
+          let existing_until = acc.video_quota_cooldown_until_ms.unwrap_or(0);
+          if existing_until < until {
+            acc.video_quota_cooldown_until_ms = Some(until);
+          } else {
+            until_out = existing_until;
+          }
+          if acc.video_quota_cooldown_kind.as_deref() != Some(kind_str) {
+            acc.video_quota_cooldown_kind = Some(kind_str.to_string());
+          }
+          if sanitized_reason.is_some() && acc.video_quota_cooldown_reason != sanitized_reason {
+            acc.video_quota_cooldown_reason = sanitized_reason;
+          }
+          changed = true;
           break;
         }
       }
       if changed {
         let _ = locked.persist_metadata();
         self.mark_store_dirty();
-        (until, Some(Self::snapshot_from_locked(&locked)))
+        (until_out, Some(Self::snapshot_from_locked(&locked)))
       } else {
-        (until, None)
+        (until_out, None)
       }
     };
     if let Some(snap) = snap_opt {
       let _ = app.emit("manager-state", snap);
     }
     until_ms
+  }
+
+  pub async fn record_muse_video_success(&self, app: &AppHandle, uuid: &str) {
+    let target_uuid = normalize_uuid(uuid).unwrap_or_else(|| uuid.trim().to_ascii_lowercase());
+    let now = now_ms();
+    let snap_opt = {
+      let mut locked = self.inner.lock().await;
+      let mut changed = false;
+      for acc in &mut locked.store.accounts {
+        if acc.provider_id.is_muse() && acc.uuid == target_uuid {
+          let mut vts = prune_video_timestamps(&acc.video_completed_timestamps_ms, now);
+          vts.push(now);
+          if vts.len() > 256 {
+            let drop_n = vts.len() - 256;
+            vts.drain(0..drop_n);
+          }
+          let (cnt_24h, _) = video_24h_stats(&vts, now);
+          acc.video_completed_timestamps_ms = vts;
+          if acc.video_observed_daily_cap.is_some_and(|cap| cnt_24h > usize::from(cap)) {
+            acc.video_observed_daily_cap = None;
+          }
+          acc.video_quota_cooldown_until_ms = None;
+          acc.video_quota_cooldown_kind = None;
+          acc.video_quota_cooldown_reason = None;
+          acc.video_quota_streak = 0;
+          changed = true;
+          break;
+        }
+      }
+      if changed {
+        let _ = locked.persist_metadata();
+        self.mark_store_dirty();
+        Some(Self::snapshot_from_locked(&locked))
+      } else {
+        None
+      }
+    };
+    if let Some(snap) = snap_opt {
+      let _ = app.emit("manager-state", snap);
+    }
   }
 
   pub async fn clear_account_video_cooldown(
@@ -3579,8 +4504,15 @@ impl SessionManager {
       else {
         return Err("未找到对应账号".to_string());
       };
-      if acc.video_quota_cooldown_until_ms.is_some() {
+      if acc.video_quota_cooldown_until_ms.is_some()
+        || acc.video_quota_cooldown_kind.is_some()
+        || acc.video_quota_cooldown_reason.is_some()
+        || acc.video_quota_streak != 0
+      {
         acc.video_quota_cooldown_until_ms = None;
+        acc.video_quota_cooldown_kind = None;
+        acc.video_quota_cooldown_reason = None;
+        acc.video_quota_streak = 0;
         locked.persist_metadata()?;
         self.mark_store_dirty();
       }
@@ -3613,6 +4545,18 @@ impl SessionManager {
     )
   }
 
+  pub async fn muse_video_quota_unavailable_reason(&self, uuid: &str) -> Option<&'static str> {
+    let target_uuid = normalize_uuid(uuid).unwrap_or_else(|| uuid.trim().to_ascii_lowercase());
+    let now = now_ms();
+    let locked = self.inner.lock().await;
+    let acc = locked
+      .store
+      .accounts
+      .iter()
+      .find(|a| a.provider_id.is_muse() && a.uuid == target_uuid)?;
+    evaluate_muse_video_quota(acc, now).unavailable_reason()
+  }
+
   pub async fn pick_next_muse_video_fallback(
     &self,
     origin_uuid: &str,
@@ -3639,25 +4583,22 @@ impl SessionManager {
       .and_then(crate::storage::normalize_account_group_name);
     let scope = s.muse_video_switch_scope.trim();
 
-    let mut candidates: Vec<&AccountRecord> = locked
+    let mut candidates: Vec<(&AccountRecord, MuseVideoQuotaEval)> = locked
       .store
       .accounts
       .iter()
-      .filter(|acc| {
+      .filter_map(|acc| {
         if !acc.provider_id.is_muse()
           || acc.auth_state != AuthState::Authenticated
           || excluded_uuids.contains(&acc.uuid)
         {
-          return false;
-        }
-        if acc.video_quota_cooldown_until_ms.is_some_and(|u| u > now) {
-          return false;
+          return None;
         }
         let acc_group = acc
           .group_name
           .as_deref()
           .and_then(crate::storage::normalize_account_group_name);
-        match scope {
+        let group_ok = match scope {
           "all" => true,
           "specific_group" => {
             if let Some(ref target) = specific_group {
@@ -3667,17 +4608,24 @@ impl SessionManager {
             }
           }
           _ => acc_group == origin_group,
+        };
+        if !group_ok {
+          return None;
         }
+        let eval = evaluate_muse_video_quota(acc, now);
+        eval.available.then_some((acc, eval))
       })
       .collect();
 
-    candidates.sort_by(|a, b| {
-      b.quota_percent
-        .unwrap_or(50)
-        .cmp(&a.quota_percent.unwrap_or(50))
+    candidates.sort_by(|(a, ae), (b, be)| {
+      ae.health_tier
+        .cmp(&be.health_tier)
+        .then_with(|| ae.video_load_bp.cmp(&be.video_load_bp))
+        .then_with(|| ae.count_24h.cmp(&be.count_24h))
+        .then_with(|| ae.plan_used_pct.cmp(&be.plan_used_pct))
         .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
     });
-    candidates.first().map(|acc| {
+    candidates.first().map(|(acc, _)| {
       (
         AccountKey {
           provider_id: acc.provider_id.clone(),
@@ -3686,5 +4634,309 @@ impl SessionManager {
         acc.alias.clone(),
       )
     })
+  }
+}
+
+pub(crate) struct MuseVideoQuotaEval {
+  pub cooling: bool,
+  pub cooldown_kind: Option<&'static str>,
+  pub count_24h: usize,
+  pub observed_cap: Option<u16>,
+  pub remaining_est: Option<usize>,
+  pub cap_exhausted: bool,
+  pub plan_depleted: bool,
+  pub plan_used_pct: u8,
+  pub available: bool,
+  pub health_tier: u8,
+  pub video_load_bp: u32,
+}
+
+impl MuseVideoQuotaEval {
+  pub(crate) fn unavailable_reason(&self) -> Option<&'static str> {
+    if self.cooling {
+      Some(match self.cooldown_kind {
+        Some("region") => "地区受限",
+        Some("weekly") => "7天视频周限额冷却中",
+        _ => "24h 视频额度冷却中",
+      })
+    } else if self.cap_exhausted {
+      Some("视频额度已达观测上限")
+    } else if self.plan_depleted {
+      Some("通用额度已耗尽")
+    } else {
+      None
+    }
+  }
+}
+
+pub(crate) fn evaluate_muse_video_quota(acc: &AccountRecord, now: u64) -> MuseVideoQuotaEval {
+  let (count_24h, _) = video_24h_stats(&acc.video_completed_timestamps_ms, now);
+  let q_eval = super::evaluate_account_quota(acc);
+  let cooling = acc.video_quota_cooldown_until_ms.is_some_and(|u| u > now);
+  let cooldown_kind = if cooling {
+    match acc.video_quota_cooldown_kind.as_deref() {
+      Some("region") => Some("region"),
+      Some("weekly") => Some("weekly"),
+      _ => Some("daily"),
+    }
+  } else {
+    None
+  };
+  let observed_cap = acc.video_observed_daily_cap.filter(|&c| c > 0);
+  let remaining_est = observed_cap.map(|c| usize::from(c).saturating_sub(count_24h));
+  let cap_exhausted = remaining_est == Some(0);
+  let plan_depleted = q_eval.depleted;
+  let plan_used_pct = q_eval.effective_used_pct;
+  let available = !cooling && !cap_exhausted && !plan_depleted;
+  let video_load_bp = if let Some(cap) = observed_cap {
+    ((count_24h.saturating_mul(10_000)) / usize::from(cap)).min(10_000) as u32
+  } else if count_24h == 0 {
+    0
+  } else {
+    ((count_24h.saturating_mul(10_000)) / 30).min(9_500) as u32
+  };
+  let health_tier = if cooling || plan_depleted {
+    3
+  } else if cap_exhausted {
+    2
+  } else if video_load_bp >= 7_000 || plan_used_pct >= 80 {
+    1
+  } else {
+    0
+  };
+  MuseVideoQuotaEval {
+    cooling,
+    cooldown_kind,
+    count_24h,
+    observed_cap,
+    remaining_est,
+    cap_exhausted,
+    plan_depleted,
+    plan_used_pct,
+    available,
+    health_tier,
+    video_load_bp,
+  }
+}
+
+const VIDEO_WINDOW_24H_MS: u64 = 86_400_000;
+const VIDEO_WINDOW_7D_MS: u64 = 7 * 86_400_000;
+
+pub(crate) fn prune_video_timestamps(raw: &[u64], now: u64) -> Vec<u64> {
+  let cutoff = now.saturating_sub(VIDEO_WINDOW_7D_MS);
+  let max_ts = now.saturating_add(60_000);
+  let mut out: Vec<u64> = raw
+    .iter()
+    .copied()
+    .filter(|&ts| ts > cutoff && ts <= max_ts)
+    .collect();
+  out.sort_unstable();
+  if out.len() > 256 {
+    let drop_n = out.len() - 256;
+    out.drain(0..drop_n);
+  }
+  out
+}
+
+pub(crate) fn video_24h_stats(vts: &[u64], now: u64) -> (usize, Option<u64>) {
+  let cutoff = now.saturating_sub(VIDEO_WINDOW_24H_MS);
+  let mut count = 0usize;
+  let mut oldest: Option<u64> = None;
+  for &ts in vts {
+    if ts > cutoff {
+      count += 1;
+      oldest = Some(match oldest {
+        Some(prev) => prev.min(ts),
+        None => ts,
+      });
+    }
+  }
+  (count, oldest)
+}
+
+fn sanitize_video_cooldown_reason(raw: &str) -> Option<String> {
+  let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+  if collapsed.is_empty() {
+    return None;
+  }
+  let mut truncated = String::new();
+  for (idx, ch) in collapsed.chars().enumerate() {
+    if idx >= 160 {
+      truncated.push('…');
+      break;
+    }
+    truncated.push(ch);
+  }
+  Some(truncated)
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+  let y = year - i64::from(month <= 2);
+  let era = if y >= 0 { y } else { y - 399 } / 400;
+  let yoe = y - era * 400;
+  let m = month + if month > 2 { -3 } else { 9 };
+  let doy = (153 * m + 2) / 5 + day - 1;
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+  let z = days + 719_468;
+  let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+  let doe = z - era * 146_097;
+  let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+  let y = yoe + era * 400;
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  let mp = (5 * doy + 2) / 153;
+  let d = doy - (153 * mp + 2) / 5 + 1;
+  let m = mp + if mp < 10 { 3 } else { -9 };
+  (y + i64::from(m <= 2), m as u32, d as u32)
+}
+
+fn parse_en_month(tok: &str) -> Option<u32> {
+  let low = tok.trim_end_matches([',', '.']).to_ascii_lowercase();
+  match low.as_str() {
+    "jan" | "january" => Some(1),
+    "feb" | "february" => Some(2),
+    "mar" | "march" => Some(3),
+    "apr" | "april" => Some(4),
+    "may" => Some(5),
+    "jun" | "june" => Some(6),
+    "jul" | "july" => Some(7),
+    "aug" | "august" => Some(8),
+    "sep" | "sept" | "september" => Some(9),
+    "oct" | "october" => Some(10),
+    "nov" | "november" => Some(11),
+    "dec" | "december" => Some(12),
+    _ => None,
+  }
+}
+
+fn extract_first_u64(s: &str) -> Option<u64> {
+  let digits: String = s
+    .chars()
+    .skip_while(|c| !c.is_ascii_digit())
+    .take_while(|c| c.is_ascii_digit())
+    .collect();
+  digits.parse::<u64>().ok()
+}
+
+pub(crate) fn parse_muse_weekly_reset_ms(plan_subtext: Option<&str>, now: u64) -> Option<u64> {
+  let text = plan_subtext?.trim();
+  if text.is_empty() {
+    return None;
+  }
+  let low = text.to_ascii_lowercase();
+  // Relative reset strings produced by format_muse_reset_epoch ("约 N 天后重置", etc.)
+  if text.contains("天后") || low.contains("day") {
+    if let Some(n) = extract_first_u64(text) {
+      if (1..=30).contains(&n) {
+        return Some(now.saturating_add(n * 86_400_000));
+      }
+    }
+  }
+  if text.contains("小时后") || low.contains("hour") {
+    if let Some(n) = extract_first_u64(text) {
+      if (1..=168).contains(&n) {
+        return Some(now.saturating_add(n * 3_600_000));
+      }
+    }
+  }
+  if text.contains("分钟后") || low.contains("minute") {
+    if let Some(n) = extract_first_u64(text) {
+      if (1..=1440).contains(&n) {
+        return Some(now.saturating_add(n * 60_000));
+      }
+    }
+  }
+  // Calendar date strings: "2026-12-29", "12月29日", "Dec 29", "Dec 29, 2026"
+  let now_days = (now / 86_400_000) as i64;
+  let (cur_year, _, _) = civil_from_days(now_days);
+  let mut parsed_ymd: Option<(i64, u32, u32)> = None;
+
+  // ISO-like YYYY-MM-DD / YYYY/MM/DD
+  for token in text.split(|c: char| c.is_whitespace() || c == '·' || c == '（' || c == '(') {
+    let t = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '/');
+    let sep = if t.contains('-') {
+      Some('-')
+    } else if t.contains('/') {
+      Some('/')
+    } else {
+      None
+    };
+    if let Some(ch) = sep {
+      let parts: Vec<&str> = t.split(ch).collect();
+      if parts.len() == 3 {
+        if let (Ok(y), Ok(m), Ok(d)) = (
+          parts[0].parse::<i64>(),
+          parts[1].parse::<u32>(),
+          parts[2].parse::<u32>(),
+        ) {
+          if (2020..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+            parsed_ymd = Some((y, m, d));
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Chinese "12月29日"
+  if parsed_ymd.is_none() {
+    if let Some(m_idx) = text.find('月') {
+      let m_part: String = text[..m_idx]
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+      let after = &text[m_idx + '月'.len_utf8()..];
+      let d_part: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+      if let (Ok(m), Ok(d)) = (m_part.parse::<u32>(), d_part.parse::<u32>()) {
+        if (1..=12).contains(&m) && (1..=31).contains(&d) {
+          parsed_ymd = Some((cur_year, m, d));
+        }
+      }
+    }
+  }
+
+  // English "Dec 29" / "Dec 29, 2026"
+  if parsed_ymd.is_none() {
+    let toks: Vec<&str> = text
+      .split(|c: char| c.is_whitespace() || c == ',' || c == '·')
+      .filter(|t| !t.is_empty())
+      .collect();
+    for i in 0..toks.len() {
+      if let Some(m) = parse_en_month(toks[i]) {
+        if let Some(d_tok) = toks.get(i + 1) {
+          if let Ok(d) = d_tok.trim_end_matches([',', '.']).parse::<u32>() {
+            if (1..=31).contains(&d) {
+              let y = toks
+                .get(i + 2)
+                .and_then(|s| s.trim_end_matches([',', '.']).parse::<i64>().ok())
+                .filter(|y| (2020..=2100).contains(y))
+                .unwrap_or(cur_year);
+              parsed_ymd = Some((y, m, d));
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let (mut y, m, d) = parsed_ymd?;
+  let mut target_days = days_from_civil(y, i64::from(m), i64::from(d));
+  if target_days < now_days - 1 && !text.contains(&y.to_string()) {
+    y += 1;
+    target_days = days_from_civil(y, i64::from(m), i64::from(d));
+  }
+  let target_ms = (target_days.max(0) as u64).saturating_mul(86_400_000);
+  if target_ms > now {
+    Some(target_ms)
+  } else {
+    None
   }
 }
