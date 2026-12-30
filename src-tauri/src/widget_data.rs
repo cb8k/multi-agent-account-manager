@@ -246,6 +246,7 @@ fn member_status_line(store: &AccountsStoreFile, key: &AccountKey) -> String {
       format!("出错 · {}", summarize_one_line(&reason, LINE_MAX_CHARS))
     }
     GroupReplyStatus::NeedsAuth => "需重新登录".to_string(),
+    GroupReplyStatus::Reconciling => "同步确认中".to_string(),
   }
 }
 
@@ -400,7 +401,7 @@ fn message_board_item(
     GroupReplyStatus::WaitingApproval => BoardStatus::Pending,
     GroupReplyStatus::Error | GroupReplyStatus::NeedsAuth => BoardStatus::Error,
     GroupReplyStatus::Queued => BoardStatus::Waiting,
-    GroupReplyStatus::Sending | GroupReplyStatus::Streaming => {
+    GroupReplyStatus::Sending | GroupReplyStatus::Streaming | GroupReplyStatus::Reconciling => {
       BoardStatus::Running
     }
     GroupReplyStatus::Done => {
