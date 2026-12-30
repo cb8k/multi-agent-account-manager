@@ -199,6 +199,7 @@ const APP_COMMANDS: &[&str] = &[
   "refresh_quota_sources",
   "set_persistent_notification",
   "get_board_lock_state",
+  "board_notification_panel",
   "authenticate_board_action",
   "set_board_mute",
   "board_move_to_back",

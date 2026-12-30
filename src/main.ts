@@ -573,7 +573,7 @@ async function refreshProxyHealth(providerId: ProviderId): Promise<void> {
 
 const ICON_PROXY_STATUS = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2.3 8h11.4"/><path d="M8 2a8.6 8.6 0 0 1 2.4 6A8.6 8.6 0 0 1 8 14a8.6 8.6 0 0 1-2.4-6A8.6 8.6 0 0 1 8 2z"/></svg>`;
 
-type SettingsTab = "general" | "appearance" | "automation" | "broadcast" | "notifications" | "computer" | "mcp" | "gateway" | "integrations" | "network";
+type SettingsTab = "lockBoard" | "general" | "appearance" | "automation" | "broadcast" | "notifications" | "computer" | "mcp" | "gateway" | "integrations" | "network";
 
 const BROADCAST_PROMPT_STORAGE_KEY = "diehao_broadcast_prompt";
 const BROADCAST_CHANNEL_STORAGE_KEY = "diehao_broadcast_channel";
@@ -3155,6 +3155,25 @@ function clearHoverPrewarmTimer(): void {
   }
 }
 
+let showLockSettings: (() => void) | undefined;
+let lockStatus = "";
+let lockTestResult = "";
+let lockBusy = false;
+let lockStatusSeq = 0;
+async function lockPanel(action: "check" | "settings" | "test" | "clear" | "enable"): Promise<void> {
+  if (snapshot?.platform !== "android") return;
+  const seq = ++lockStatusSeq;
+  try {
+    const report = await invoke<{ status: string; result: string }>("board_notification_panel", { action });
+    if (seq !== lockStatusSeq) return;
+    lockStatus = report.status;
+    if (action !== "check") lockTestResult = report.result;
+  } catch (err) {
+    if (seq !== lockStatusSeq) return;
+    lockStatus = String(err);
+  }
+  if (modal.kind === "settings" && modal.tab === "lockBoard") render();
+}
 let modal: ModalMode = { kind: "none" };
 let modalReturnStack: ModalMode[] = [];
 let optimisticSwitching: AccountKey | null = null;
@@ -11290,6 +11309,8 @@ function currentProvider(state: ManagerSnapshot): ProviderInfo {
 
 // Otto 定制：中文更新说明（每版加一行，key 为版本号不带 v）
 const UPDATE_NOTES_ZH: Record<string, string> = {
+  "0.9.17":
+    "• 任务状态修正：审批按来源关联不再错配标题、独立失败不再合并、AI 已回复与任务已完成分开计数、排队算待执行\n• 锁屏看板设置页：「我 → 锁屏看板」权限检查、发送锁屏测试、系统通知设置直达\n• 锁屏通知只显示计数（Muse/Dot 分项），不露对话与审批正文；锁屏小组件同样脱敏\n• Android 只出 ARM64 包、最低 Android 10，包体更小\n• 定制保留：bot 家族 logo、锁屏分级（普通操作免解锁、审批/重跑指纹、解锁直达桌面）、遥测默认关、福利禁用",
   "0.9.16":
     "• 合并上游 v0.9.15：遥测默认关闭（匿名 ID 每日轮换）、Muse 审核识别与防重载、同 IP 告警分档、Android TUN 绕过、安卓群聊防闪退、OpenAI 附件类型嗅探、macOS 13 轻量节点、订阅滚位保持、弹窗不透明度修复\n• 定制保留：锤子风桌面、指挥台、额度源、群发主聊、批量权限、常驻通知、组件组、遥测默认关、福利禁用",
   "0.9.15":
@@ -12654,6 +12675,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const supportsProxy = supportsAccountProxy(state.platform);
     const settingsTabs: Array<{ id: SettingsTab; label: string }> = [
       { id: "general", label: t("常规") },
+      ...(state.platform === "android" ? [{ id: "lockBoard" as const, label: t("锁屏看板") }] : []),
       { id: "appearance", label: t("外观") },
       { id: "automation", label: t("智能与保活") },
       { id: "broadcast" as const, label: t("一键群发") },
@@ -12999,7 +13021,31 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       ` : ""}
     `;
 
+    const lockBoardTab = `
+      <div class="lock-panel">
+        <label class="setting-row" for="modal-persistent-notification-checkbox">
+          <span class="setting-label">开启锁屏任务摘要</span>
+          <input id="modal-persistent-notification-checkbox" type="checkbox" class="setting-checkbox"
+            ${state.settings.persistentNotificationEnabled ? "checked" : ""} ${saving || lockBusy ? "disabled" : ""}/>
+        </label>
+        <div class="lock-preview"><small>CEKINDO LAB　/　示例</small>
+          <strong>1 待确认　·　2 进行中</strong>
+          <span>0 异常　·　1 待执行　·　3 已完成</span>
+          <small>点通知，解锁后查看任务</small>
+        </div>
+        <strong>${escapeHtml(lockStatus || "正在检查通知权限…")}</strong>
+        <div class="modal-hint">锁屏仅显示计数，不显示对话和审批正文。请在系统设置里允许锁屏显示通知。</div>
+        <div class="lock-tools">
+          <button type="button" class="btn" data-lock-tool="settings">系统通知设置</button>
+          <button type="button" class="btn primary" data-lock-tool="test">发送锁屏测试</button>
+          <button type="button" class="btn" data-lock-tool="clear">清除测试</button>
+        </div>
+        <div aria-live="polite">${escapeHtml(lockTestResult)}</div>
+        <div class="modal-hint">回到桌面，锁屏后再亮屏。若只显示图标，请检查三星的锁屏通知样式。测试通知 2 分钟后自动消失，不计入任务。</div>
+        <div class="modal-hint">如锁屏编辑页支持第三方小组件，可添加 Cekindo Lab 任务组件。完整看板保留在系统解锁之后。</div>
+      </div>`;
     const notificationsTabHtml = `
+      ${state.platform === "android" ? '<button type="button" class="btn" data-open-lock-settings>设置锁屏看板</button>' : `
       <div class="setting-field">
         <label class="setting-row" for="modal-persistent-notification-checkbox">
           <span class="setting-label">${tHtml("常驻通知（锁屏额度摘要，默认关）")}</span>
@@ -13007,7 +13053,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         </label>
         <div class="modal-hint">${tHtml("开启后通知栏常驻一行摘要，锁屏可见，点开进应用。当前摘要：{0}", escapeHtml(state.persistentNotificationPreview || "—"))}</div>
         <div class="modal-hint">${tHtml("桌面/锁屏小组件：长按桌面添加「Cekindo Lab」组件组（额度总览 / 群任务进度 / 成员状态 / Coding Plan 额度）。")}</div>
-      </div>
+      </div>`}
       <div class="setting-field">
         <div class="setting-field-head">
           <span class="modal-desc">${tHtml("消息提醒与提示音（协议直聊 / 群聊回复）")}</span>
@@ -13833,7 +13879,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     `;
 
     const tabBodyHtml =
-      activeTab === "appearance"
+      activeTab === "lockBoard"
+        ? lockBoardTab
+        : activeTab === "appearance"
         ? appearanceTabHtml
         : activeTab === "automation"
         ? automationTabHtml
@@ -17908,6 +17956,11 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
 
         <div class="me-section-title">${tHtml("偏好与系统")}</div>
         <div class="me-section">
+          ${state.platform === "android" ? `<button data-open-lock-settings class="me-cell" type="button">
+            <span class="me-cell-icon">${ICON_SETTINGS}</span>
+            <span class="me-cell-main"><span class="me-cell-label">锁屏看板</span>
+            <span class="me-cell-sub">${state.settings.persistentNotificationEnabled ? "摘要开关已打开" : "未开启"} · 设置与测试</span></span>
+            <span class="me-cell-arrow">›</span></button>` : ""}
           <button id="settings-btn" class="me-cell" type="button">
             <span class="me-cell-icon">${ICON_SETTINGS}</span>
             <span class="me-cell-main">
@@ -26326,6 +26379,23 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   }
 
+  showLockSettings = () => {
+    if (state.platform !== "android") return;
+    if (modal.kind === "settings") {
+      if (modal.saving) return;
+      modal.tab = "lockBoard";
+      modalInnerScrollTops[".settings-tab-body"] = 0;
+      render();
+    } else {
+      void openSettingsModal("lockBoard");
+    }
+    void lockPanel("check");
+  };
+  document.querySelectorAll("[data-open-lock-settings]").forEach(btn => btn.addEventListener("click", () => showLockSettings?.()));
+  document.querySelectorAll<HTMLElement>("[data-lock-tool]").forEach(btn => btn.addEventListener("click", () => {
+    const action = btn.dataset.lockTool;
+    if (action === "settings" || action === "test" || action === "clear") void lockPanel(action);
+  }));
   document.querySelector("#settings-btn")?.addEventListener("click", () => {
     void openSettingsModal();
   });
@@ -26346,6 +26416,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const nextTab = btn.dataset.settingsTab as SettingsTab | undefined;
       if (!nextTab || modal.tab === nextTab) return;
       modal.tab = nextTab;
+      if (nextTab === "lockBoard") void lockPanel("check");
       modalInnerScrollTops[".settings-tab-body"] = 0;
       render();
       const bodyEl = document.querySelector<HTMLElement>(".settings-tab-body");
@@ -34381,20 +34452,24 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
   document.querySelector<HTMLInputElement>("#modal-persistent-notification-checkbox")?.addEventListener("change", async (ev) => {
     const enabled = (ev.currentTarget as HTMLInputElement).checked;
+    if (lockBusy) return;
+    lockBusy = true;
+    (ev.currentTarget as HTMLInputElement).disabled = true;
     try {
       await invoke("set_persistent_notification", { enabled });
       if (snapshot) {
         snapshot.settings.persistentNotificationEnabled = enabled;
         snapshot.notice = enabled
-          ? t("常驻通知已开启，锁屏可见额度摘要")
+          ? t("摘要开关已打开，请测试锁屏显示")
           : t("常驻通知已关闭");
-        render();
+        if (state.platform === "android") await lockPanel(enabled ? "enable" : "clear");
       }
     } catch (err) {
-      if (snapshot) {
-        snapshot.notice = String(err);
-        render();
-      }
+      lockTestResult = String(err);
+      if (snapshot) snapshot.notice = String(err);
+    } finally {
+      lockBusy = false;
+      render();
     }
   });
 
@@ -35599,8 +35674,12 @@ function renderFatalBootstrapError(error: unknown): void {
 async function bootstrap(): Promise<void> {
   try {
   // 锁屏/应用内看板（0.9.16）：覆盖层独立于主渲染，锁态门控在 board.ts。
+  window.addEventListener("focus", () => {
+    if (modal.kind === "settings" && modal.tab === "lockBoard") void lockPanel("check");
+  });
   initBoard({
     getSnapshot: () => snapshot,
+    openLockSettings: () => showLockSettings?.(),
     onSnapshot: (next) => {
       snapshot = next;
       render();

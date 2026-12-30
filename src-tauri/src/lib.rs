@@ -1808,6 +1808,21 @@ async fn set_persistent_notification(
   Ok(serde_json::json!({ "enabled": enabled }))
 }
 
+#[tauri::command]
+async fn board_notification_panel(
+  app: AppHandle,
+  webview: tauri::Webview,
+  action: String,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" || !matches!(action.as_str(), "check" | "settings" | "enable" | "test" | "clear") {
+    return Err("无效的锁屏设置操作".to_string());
+  }
+  #[cfg(target_os = "android")]
+  { crate::platform::mobile::board_notification_panel(&app, action).await }
+  #[cfg(not(target_os = "android"))]
+  { let _ = app; Err("仅 Android 可用".to_string()) }
+}
+
 /// Cekindo Lab 看板锁态：Android 走 KeyguardManager；其它平台无锁屏通道。
 #[tauri::command]
 async fn get_board_lock_state(
@@ -4918,6 +4933,7 @@ pub fn run() {
       refresh_quota_sources,
       set_persistent_notification,
       get_board_lock_state,
+      board_notification_panel,
       authenticate_board_action,
       set_board_mute,
       board_move_to_back,

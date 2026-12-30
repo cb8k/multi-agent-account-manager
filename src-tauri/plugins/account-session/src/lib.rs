@@ -178,6 +178,14 @@ pub async fn update_widget_data(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "android")]
+pub async fn board_notification_panel(app: &AppHandle, action: String) -> Result<serde_json::Value, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge.0.run_mobile_plugin_async::<serde_json::Value>(
+    "boardNotificationPanel", serde_json::json!({ "action": action })
+  ).await.map_err(|e| e.to_string())
+}
+
 /// Cekindo Lab 看板：查询 Android 锁屏状态（KeyguardManager）。
 #[cfg(target_os = "android")]
 pub async fn get_board_lock_state(app: &AppHandle) -> Result<serde_json::Value, String> {

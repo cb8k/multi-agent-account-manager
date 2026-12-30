@@ -199,6 +199,7 @@
     "allow-refresh-quota-sources",
     "allow-set-persistent-notification",
     "allow-get-board-lock-state",
+    "allow-board-notification-panel",
     "allow-authenticate-board-action",
     "allow-set-board-mute",
     "allow-board-move-to-back",

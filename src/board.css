@@ -423,3 +423,15 @@
     padding-right: max(18px, calc(50% - 340px));
   }
 }
+
+.board-dot.status-waiting { background: #fbbf24; }
+.board-dot.status-replied { background: #b9b1dc; }
+.lock-panel { display: grid; gap: 16px; padding: 8px 2px 20px; font-size: 14px; }
+.lock-preview {
+  display: grid; gap: 10px; padding: 20px; border-radius: 22px;
+  background: radial-gradient(ellipse at top right, #584030, transparent 75%), #191a24;
+  color: #fff; font-variant-numeric: tabular-nums;
+}
+.lock-preview strong { font-size: 20px; }
+.lock-preview small { color: #d8ceca; letter-spacing: .04em; }
+.lock-tools { display: flex; gap: 8px; flex-wrap: wrap; }

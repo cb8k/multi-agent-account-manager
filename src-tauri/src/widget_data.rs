@@ -23,7 +23,7 @@ pub struct WidgetLine {
   pub failed: bool,
 }
 
-/// 看板四态计数（与前端 src/board.ts 聚合口径一致：任务卡 + 群/单聊消息，
+/// 看板分类计数（与前端 src/board.ts 聚合口径一致：任务卡 + 群/单聊消息，
 /// 已完成只算近 24 小时；账号页运行时异常不在 store 里，不计入通知计数）。
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +31,8 @@ pub struct BoardCounts {
   pub pending: u32,
   pub error: u32,
   pub running: u32,
+  pub waiting: u32,
+  pub replied: u32,
   pub done: u32,
 }
 
@@ -41,6 +43,8 @@ pub struct WidgetPayload {
   pub notification_title: String,
   pub notification_text: String,
   pub board_counts: BoardCounts,
+  pub muse_counts: BoardCounts,
+  pub dot_counts: BoardCounts,
   /// 通知展开时显示的前几项任务（待确认/异常/进行中优先）。
   pub board_lines: Vec<WidgetLine>,
   pub king_label: String,
@@ -137,13 +141,10 @@ fn latest_member_activity<'a>(
       let task_text = if is_assigned {
         Some(message.content.clone())
       } else {
-        // 回复的工作内容：往前找最近一条派给他的用户消息。
-        messages[..idx]
-          .iter()
-          .rev()
-          .find(|prev| {
-            prev.role == "user" && prev.targets.iter().any(|t| key_matches(t, key))
-          })
+        let root = message.task.as_ref().map(|task| task.user_msg_id.as_str())
+          .filter(|id| !id.is_empty()).or(message.reply_to_id.as_deref());
+        messages[..idx].iter().rev()
+          .find(|prev| prev.role == "user" && Some(prev.id.as_str()) == root)
           .map(|prev| prev.content.clone())
       };
       best = Some(MemberActivity { message, task_text });
@@ -328,7 +329,7 @@ fn task_progress(store: &AccountsStoreFile) -> (u32, u32, String) {
     .filter(|m| m.status == GroupReplyStatus::Done)
     .count() as u32;
   let total = replies.len() as u32;
-  (done, total, format!("群任务 {done}/{total}"))
+  (done, total, format!("已回复 {done}/{total}，任务结果待确认"))
 }
 
 const DONE_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
@@ -338,6 +339,8 @@ enum BoardStatus {
   Pending,
   Error,
   Running,
+  Waiting,
+  Replied,
   Done,
 }
 
@@ -347,6 +350,8 @@ impl BoardStatus {
       BoardStatus::Pending => "待确认",
       BoardStatus::Error => "异常",
       BoardStatus::Running => "进行中",
+      BoardStatus::Waiting => "待执行",
+      BoardStatus::Replied => "已回复",
       BoardStatus::Done => "已完成",
     }
   }
@@ -355,17 +360,32 @@ impl BoardStatus {
       BoardStatus::Pending => 0,
       BoardStatus::Error => 1,
       BoardStatus::Running => 2,
-      BoardStatus::Done => 3,
+      BoardStatus::Waiting => 3,
+      BoardStatus::Done => 4,
+      BoardStatus::Replied => 5,
+    }
+  }
+}
+
+impl BoardCounts {
+  fn track(&mut self, status: BoardStatus) {
+    match status {
+      BoardStatus::Pending => self.pending += 1,
+      BoardStatus::Error => self.error += 1,
+      BoardStatus::Running => self.running += 1,
+      BoardStatus::Waiting => self.waiting += 1,
+      BoardStatus::Replied => self.replied += 1,
+      BoardStatus::Done => self.done += 1,
     }
   }
 }
 
 struct BoardItem {
+  provider: String,
   status: BoardStatus,
   name: String,
   line: String,
   updated_at_ms: u64,
-  dedupe_key: Option<String>,
 }
 
 fn message_board_item(
@@ -379,14 +399,15 @@ fn message_board_item(
   let status = match message.status {
     GroupReplyStatus::WaitingApproval => BoardStatus::Pending,
     GroupReplyStatus::Error | GroupReplyStatus::NeedsAuth => BoardStatus::Error,
-    GroupReplyStatus::Queued | GroupReplyStatus::Sending | GroupReplyStatus::Streaming => {
+    GroupReplyStatus::Queued => BoardStatus::Waiting,
+    GroupReplyStatus::Sending | GroupReplyStatus::Streaming => {
       BoardStatus::Running
     }
     GroupReplyStatus::Done => {
       if now_ms != u64::MAX && now_ms.saturating_sub(message.created_at_ms) > DONE_WINDOW_MS {
         return None;
       }
-      BoardStatus::Done
+      BoardStatus::Replied
     }
   };
   let title = task_text
@@ -425,24 +446,16 @@ fn message_board_item(
       .map(|stage| summarize_one_line(stage, 30))
       .filter(|text| !text.is_empty())
       .unwrap_or_else(|| "执行中".to_string()),
-    BoardStatus::Done => summarize_one_line(&message.content, 30),
+    BoardStatus::Waiting => "排队中".to_string(),
+    BoardStatus::Done | BoardStatus::Replied => summarize_one_line(&message.content, 30),
   };
   let member = if message.sender_name.trim().is_empty() {
     "成员".to_string()
   } else {
     message.sender_name.clone()
   };
-  let dedupe_key = if status == BoardStatus::Error {
-    let sender = message
-      .sender
-      .as_ref()
-      .map(|key| format!("{}:{}", key.provider_id.as_str(), key.uuid))
-      .unwrap_or_default();
-    Some(format!("{sender}|{}", detail.chars().take(60).collect::<String>()))
-  } else {
-    None
-  };
   Some(BoardItem {
+    provider: message.sender.as_ref().map(|key| key.provider_id.as_str().to_owned()).unwrap_or_default(),
     status,
     name: member,
     line: if title.is_empty() {
@@ -451,12 +464,11 @@ fn message_board_item(
       format!("{title} · {detail}")
     },
     updated_at_ms: message.created_at_ms,
-    dedupe_key,
   })
 }
 
 /// 看板聚合（通知/组件用）：口径与前端 board.ts 一致，任务卡与同根消息去重，
-/// 异常按成员+错误文本去重。now_ms=0（设置页预览）时已完成窗口按无过期处理。
+/// 按会话消息 ID 去重。now_ms=0（设置页预览）时已完成窗口按无过期处理。
 fn board_items(store: &AccountsStoreFile, now_ms: u64) -> Vec<BoardItem> {
   let effective_now = if now_ms == 0 { u64::MAX } else { now_ms };
   let mut items: Vec<BoardItem> = Vec::new();
@@ -469,16 +481,20 @@ fn board_items(store: &AccountsStoreFile, now_ms: u64) -> Vec<BoardItem> {
     let mut actionable_roots: Vec<String> = Vec::new();
     let messages = &group.messages;
     let start = messages.len().saturating_sub(MAX_MESSAGES_SCANNED_PER_GROUP);
-    for (idx, message) in messages.iter().enumerate().skip(start) {
-      let task_text = messages[..idx]
-        .iter()
-        .rev()
-        .find(|prev| prev.role == "user")
-        .map(|prev| prev.content.as_str());
+    let prompts: std::collections::HashMap<&str, &str> = messages.iter()
+      .filter(|m| m.role == "user")
+      .map(|m| (m.id.as_str(), m.content.as_str())).collect();
+    let mut seen = std::collections::HashSet::new();
+    for (idx, message) in messages.iter().enumerate().rev() {
+      if idx < start && message.status != GroupReplyStatus::WaitingApproval { continue; }
+      if !seen.insert(message.id.as_str()) { continue; }
+      let root_id = message.task.as_ref().map(|task| task.user_msg_id.as_str())
+        .filter(|id| !id.is_empty()).or(message.reply_to_id.as_deref());
+      let task_text = root_id.and_then(|id| prompts.get(id).copied());
       let Some(item) = message_board_item(message, task_text, effective_now) else {
         continue;
       };
-      if let Some(root) = message.task.as_ref().map(|task| task.user_msg_id.as_str()) {
+      if let Some(root) = root_id {
         if card_roots.contains(&root) {
           if matches!(item.status, BoardStatus::Pending | BoardStatus::Error) {
             actionable_roots.push(root.to_string());
@@ -498,7 +514,8 @@ fn board_items(store: &AccountsStoreFile, now_ms: u64) -> Vec<BoardItem> {
       let status = match card.status {
         GroupTaskCardStatus::Done => BoardStatus::Done,
         GroupTaskCardStatus::Blocked => BoardStatus::Error,
-        GroupTaskCardStatus::Todo | GroupTaskCardStatus::InProgress => BoardStatus::Running,
+        GroupTaskCardStatus::Todo => BoardStatus::Waiting,
+        GroupTaskCardStatus::InProgress => BoardStatus::Running,
       };
       if status == BoardStatus::Done
         && effective_now != u64::MAX
@@ -519,6 +536,7 @@ fn board_items(store: &AccountsStoreFile, now_ms: u64) -> Vec<BoardItem> {
         summarize_one_line(&card.step_label, 30)
       };
       items.push(BoardItem {
+        provider: card.current_owner.as_ref().map(|key| key.provider_id.as_str().to_owned()).unwrap_or_default(),
         status,
         name: if card.current_owner_name.trim().is_empty() {
           "成员".to_string()
@@ -527,46 +545,31 @@ fn board_items(store: &AccountsStoreFile, now_ms: u64) -> Vec<BoardItem> {
         },
         line: format!("{} · {}", summarize_one_line(&card.title, 30), detail),
         updated_at_ms: card.updated_at_ms,
-        dedupe_key: if status == BoardStatus::Error {
-          let owner = card
-            .current_owner
-            .as_ref()
-            .map(|key| format!("{}:{}", key.provider_id.as_str(), key.uuid))
-            .unwrap_or_default();
-          Some(format!("{owner}|{}", detail.chars().take(60).collect::<String>()))
-        } else {
-          None
-        },
       });
     }
   }
   for chat in &store.cue_direct_chats {
     let messages = &chat.messages;
     let start = messages.len().saturating_sub(MAX_MESSAGES_SCANNED_PER_GROUP);
-    for (idx, message) in messages.iter().enumerate().skip(start) {
-      let task_text = messages[..idx]
-        .iter()
-        .rev()
-        .find(|prev| prev.role == "user")
-        .map(|prev| prev.content.as_str());
-      if let Some(item) = message_board_item(message, task_text, effective_now) {
+    let prompts: std::collections::HashMap<&str, &str> = messages.iter()
+      .filter(|m| m.role == "user")
+      .map(|m| (m.id.as_str(), m.content.as_str())).collect();
+    let mut seen = std::collections::HashSet::new();
+    for (idx, message) in messages.iter().enumerate().rev() {
+      if idx < start && message.status != GroupReplyStatus::WaitingApproval { continue; }
+      if !seen.insert(message.id.as_str()) { continue; }
+      let root_id = message.task.as_ref().map(|task| task.user_msg_id.as_str())
+        .filter(|id| !id.is_empty()).or(message.reply_to_id.as_deref());
+      let task_text = root_id.and_then(|id| prompts.get(id).copied());
+      if let Some(mut item) = message_board_item(message, task_text, effective_now) {
+        if item.provider.is_empty() {
+          item.provider = chat.provider_id.as_ref().map(|p| p.as_str().to_owned()).unwrap_or_default();
+        }
         items.push(item);
       }
     }
   }
   items.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
-  let mut seen_errors: Vec<String> = Vec::new();
-  items.retain(|item| match &item.dedupe_key {
-    Some(key) => {
-      if seen_errors.contains(key) {
-        false
-      } else {
-        seen_errors.push(key.clone());
-        true
-      }
-    }
-    None => true,
-  });
   items
 }
 
@@ -582,21 +585,23 @@ pub fn build_widget_payload(store: &AccountsStoreFile, updated_at_ms: u64) -> Wi
   };
   let avg = member_avg_percent(store);
   let (task_done, task_total, task_text) = task_progress(store);
-  // 常驻通知升级为看板计数摘要（0.9.16）：四态计数 + King 额度。
+  // 常驻通知升级为看板计数摘要（0.9.16）：仅展示分类计数。
   let items = board_items(store, updated_at_ms);
   let mut board_counts = BoardCounts::default();
+  let mut muse_counts = BoardCounts::default();
+  let mut dot_counts = BoardCounts::default();
   for item in &items {
-    match item.status {
-      BoardStatus::Pending => board_counts.pending += 1,
-      BoardStatus::Error => board_counts.error += 1,
-      BoardStatus::Running => board_counts.running += 1,
-      BoardStatus::Done => board_counts.done += 1,
+    board_counts.track(item.status);
+    match item.provider.as_str() {
+      "muse" => muse_counts.track(item.status),
+      "dot" => dot_counts.track(item.status),
+      _ => {}
     }
   }
   // items 已按时间倒序；稳定排序只按状态优先级，组内保持新到旧。
   let mut active_items: Vec<&BoardItem> = items
     .iter()
-    .filter(|item| item.status != BoardStatus::Done)
+    .filter(|item| !matches!(item.status, BoardStatus::Done | BoardStatus::Replied))
     .collect();
   active_items.sort_by_key(|item| item.status.rank());
   let board_lines: Vec<WidgetLine> = active_items
@@ -610,8 +615,8 @@ pub fn build_widget_payload(store: &AccountsStoreFile, updated_at_ms: u64) -> Wi
     })
     .collect();
   let notification_text = format!(
-    "{} 待确认 · {} 异常 · {} 进行中 · {} 已完成 · {}",
-    board_counts.pending, board_counts.error, board_counts.running, board_counts.done, king_label
+    "{} 待确认 · {} 异常 · {} 进行中 · {} 待执行 · {} 已完成 · {} 已回复",
+    board_counts.pending, board_counts.error, board_counts.running, board_counts.waiting, board_counts.done, board_counts.replied
   );
 
   // 额度总览：账号按剩余升序（最差在前），只取有额度数据的。
@@ -702,6 +707,8 @@ pub fn build_widget_payload(store: &AccountsStoreFile, updated_at_ms: u64) -> Wi
     notification_title: "Cekindo Lab".to_string(),
     notification_text,
     board_counts,
+    muse_counts,
+    dot_counts,
     board_lines,
     king_label,
     king_percent,
@@ -777,14 +784,14 @@ mod tests {
   }
 
   #[test]
-  fn notification_line_has_board_counts_and_king_quota() {
+  fn notification_line_only_contains_counts() {
     let mut store = AccountsStoreFile::default();
     store.accounts.push(account("King", "u1", Some(72)));
     store.accounts.push(account("Esue", "u2", Some(56)));
     let payload = build_widget_payload(&store, 0);
     assert_eq!(
       payload.notification_text,
-      "0 待确认 · 0 异常 · 0 进行中 · 0 已完成 · King 剩余 72%"
+      "0 待确认 · 0 异常 · 0 进行中 · 0 待执行 · 0 已完成 · 0 已回复"
     );
     assert_eq!(payload.board_counts.pending, 0);
     assert!(payload.board_lines.is_empty());

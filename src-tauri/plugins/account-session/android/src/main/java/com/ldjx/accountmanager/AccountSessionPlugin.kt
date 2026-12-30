@@ -129,6 +129,11 @@ class BoardAuthenticateArgs {
 }
 
 @InvokeArg
+class BoardNotificationArgs {
+    var action: String = ""
+}
+
+@InvokeArg
 class BoardMuteArgs {
     var muteUntilMs: Long = 0
 }
@@ -485,10 +490,11 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     override fun load(webView: WebView) {
-        // Cekindo Lab 锁屏看板：主 Activity 可盖在 keyguard 之上，前端锁态门控
-        // 只渲染看板只读层（src/board.ts），敏感动作走系统验证。
-        // shortcut: 冷启动点通知时 load 在 Activity 创建后执行, showWhenLocked
-        // 是否及时盖上锁屏需 One UI 实机验证; 不亮屏(不设 turnScreenOn)。
+        // Cekindo Lab 锁屏看板（Otto 分级）：主 Activity 可盖在 keyguard 之上，
+        // 前端锁态门控只渲染看板层（src/board.ts），敏感动作走系统验证，
+        // 正常解锁看板退场回桌面。不亮屏（不设 turnScreenOn）。
+        // GPT 0.9.17 曾改为不覆盖锁屏（隐私取向），与 Otto「亮屏直接看任务」
+        // 拍板冲突，整合时保留覆盖层，通知侧则采纳其计数脱敏。
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 activity.setShowWhenLocked(true)
@@ -608,6 +614,31 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Command
+    fun boardNotificationPanel(invoke: Invoke) {
+        val action = invoke.parseArgs(BoardNotificationArgs::class.java).action
+        activity.runOnUiThread {
+            try {
+                val (status, result) = CekindoPersistentNotification.panel(activity, action)
+                invoke.resolve(JSObject().apply {
+                    put("status", status)
+                    put("result", result)
+                })
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "请从系统应用信息检查通知权限")
+            }
+        }
+    }
+
+    private val pendingBoardOpen = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(CekindoBoardIntents.EXTRA_OPEN_BOARD, false)) {
+            pendingBoardOpen.set(true)
+        }
+    }
+
     private fun keyguardManager(): KeyguardManager? =
         activity.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
 
@@ -616,17 +647,17 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
     fun getLockState(invoke: Invoke) {
         try {
             val keyguard = keyguardManager()
-            val openBoardRequested =
-                activity.intent?.getBooleanExtra(CekindoBoardIntents.EXTRA_OPEN_BOARD, false)
-                    ?: false
-            if (openBoardRequested) {
-                // 只报一次，避免轮询反复开看板。
+            val locked = keyguard?.isKeyguardLocked ?: true
+            val initial = activity.intent?.getBooleanExtra(CekindoBoardIntents.EXTRA_OPEN_BOARD, false) == true
+            if (initial) {
+                pendingBoardOpen.set(true)
                 activity.intent?.removeExtra(CekindoBoardIntents.EXTRA_OPEN_BOARD)
             }
+            val openBoardRequested = !locked && pendingBoardOpen.getAndSet(false)
             val ret = JSObject().apply {
                 put("supported", true)
                 // 查不到锁态按锁态处理（默认拒绝）。
-                put("locked", keyguard?.isKeyguardLocked ?: true)
+                put("locked", locked)
                 put("secure", keyguard?.isDeviceSecure ?: false)
                 put("muteUntilMs", CekindoWidgetStore.muteUntilMs(activity))
                 put("openBoardRequested", openBoardRequested)
@@ -646,7 +677,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
     fun authenticateBoardAction(invoke: Invoke) {
         val reason = invoke.parseArgs(BoardAuthenticateArgs::class.java).reason
         val keyguard = keyguardManager()
-        if (keyguard?.isKeyguardLocked != true) {
+        if (keyguard?.isKeyguardLocked == false) {
             invoke.resolve(JSObject().apply {
                 put("authenticated", true)
                 put("method", "unlocked")

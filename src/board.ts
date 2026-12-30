@@ -1,4 +1,4 @@
-// Cekindo Lab 锁屏/应用内看板（0.9.16）。
+// Cekindo Lab 锁屏/应用内看板（0.9.17）。
 //
 // 数据：只读现有 ManagerSnapshot（账号/群聊任务卡/群消息/单聊消息/审批/额度），
 // 前端一处聚合 BoardSnapshot，任务页与成员页共用；没有真实数据的字段明确标注，
@@ -22,13 +22,14 @@ import type {
 
 export interface BoardHooks {
   getSnapshot(): ManagerSnapshot | null;
+  openLockSettings(): void;
   /** 审批/重试命令返回新快照后回写主状态。 */
   onSnapshot(next: ManagerSnapshot): void;
   openGroup(groupId: string): void;
   openDirect(providerId: string, uuid: string): void;
 }
 
-type BoardStatus = "pending" | "error" | "running" | "done";
+type BoardStatus = "pending" | "error" | "running" | "waiting" | "done" | "replied";
 
 interface BoardStep {
   label: string;
@@ -96,11 +97,13 @@ interface LockState {
   openBoardRequested: boolean;
 }
 
-const STATUS_ORDER: BoardStatus[] = ["pending", "error", "running", "done"];
+const STATUS_ORDER: BoardStatus[] = ["pending", "error", "running", "waiting", "done", "replied"];
 const STATUS_LABEL: Record<BoardStatus, string> = {
   pending: "待确认",
   error: "异常",
   running: "进行中",
+  waiting: "待执行",
+  replied: "已回复",
   done: "已完成",
 };
 const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -121,6 +124,7 @@ let rootEl: HTMLElement | null = null;
 let boardOpen = false;
 let openedFromLock = false;
 let lockState: LockState | null = null;
+let polling = false;
 let lockPollTimer: number | null = null;
 let clockTimer: number | null = null;
 let lastSnapshotRef: ManagerSnapshot | null = null;
@@ -204,6 +208,7 @@ function taskFromMessage(
   args: {
     chatLabel: string;
     messages: GroupChatMessage[];
+    prompts: Map<string, string>;
     index: number;
     groupId: string | null;
     direct: { providerId: string; uuid: string } | null;
@@ -222,13 +227,15 @@ function taskFromMessage(
       status = "error";
       break;
     case "queued":
+      status = "waiting";
+      break;
     case "sending":
     case "streaming":
       status = "running";
       break;
     case "done":
       if (now - msg.createdAtMs > DONE_WINDOW_MS) return null;
-      status = "done";
+      status = "replied"; // 消息传输完成不等于任务交付。
       break;
     default:
       return null;
@@ -237,22 +244,15 @@ function taskFromMessage(
     ? { providerId: args.direct.providerId, uuid: args.direct.uuid }
     : null);
   const memberName = msg.senderName?.trim() || accountName(snapshot, senderKey);
-  // 往前找最近一条派活原文当任务名（真实数据，不编造）。
-  let taskText = "";
-  for (let i = args.index - 1; i >= 0; i -= 1) {
-    const prev = args.messages[i];
-    if (prev.role === "user") {
-      taskText = snippet(prev.content);
-      break;
-    }
-  }
+  // 并行派活时只按来源 ID 查找，不能用时间上最近的一条代替。
+  const root = msg.task?.userMsgId || msg.replyToId;
+  const taskText = root ? snippet(args.prompts.get(root)) : "";
   const approval = msg.pendingApproval ?? null;
   const title =
     taskText ||
     snippet(msg.stageLabel) ||
     snippet(approval?.summary) ||
-    snippet(msg.content) ||
-    t("未命名任务");
+    t("未关联任务");
   let detail: string;
   if (status === "pending") {
     detail = snippet(approval?.summary) || t("等你确认");
@@ -261,12 +261,14 @@ function taskFromMessage(
       msg.status === "needs_auth"
         ? t("需重新登录")
         : snippet(msg.error) || t("执行出错");
+  } else if (status === "waiting") {
+    detail = t("排队中");
   } else if (status === "running") {
     detail =
       snippet(msg.stageLabel) ||
-      (msg.status === "queued" ? t("排队中") : t("执行中"));
+      t("执行中");
   } else {
-    detail = snippet(msg.content) || t("已完成");
+    detail = snippet(msg.content) || t("已回复");
   }
   const steps: BoardStep[] = [];
   if (taskText) steps.push({ label: `${t("派活")}：${taskText}`, atMs: null });
@@ -323,6 +325,12 @@ function taskFromMessage(
 }
 
 /** 一处聚合：群任务卡 + 群/单聊消息 + 账号异常 → BoardSnapshot。 */
+function promptsFor(messages: GroupChatMessage[]): Map<string, string> {
+  const prompts = new Map<string, string>();
+  for (const msg of messages) if (msg.role === "user") prompts.set(msg.id, msg.content);
+  return prompts;
+}
+
 export function buildBoardSnapshot(snapshot: ManagerSnapshot): BoardSnapshot {
   const tasks: BoardTask[] = [];
   // 群任务卡与同根消息去重：待确认/异常消息需要动作入口，优先保留消息。
@@ -333,19 +341,21 @@ export function buildBoardSnapshot(snapshot: ManagerSnapshot): BoardSnapshot {
     }
   }
   for (const group of snapshot.groupChats) {
-    const messages = group.messages.slice(-MAX_MESSAGES_SCANNED_PER_CHAT);
-    const offset = group.messages.length - messages.length;
+    const prompts = promptsFor(group.messages);
     const actionableRoots = new Set<string>();
-    messages.forEach((msg, idx) => {
+    const start = group.messages.length - MAX_MESSAGES_SCANNED_PER_CHAT;
+    group.messages.forEach((msg, idx) => {
+      if (idx < start && msg.status !== "waiting_approval") return;
       const task = taskFromMessage(snapshot, {
         chatLabel: group.name,
         messages: group.messages,
-        index: offset + idx,
+        prompts,
+        index: idx,
         groupId: group.id,
         direct: null,
       });
       if (!task) return;
-      const rootId = msg.task?.userMsgId;
+      const rootId = msg.task?.userMsgId || msg.replyToId;
       if (rootId && cardRootIds.has(`${group.id}:${rootId}`)) {
         if (task.status === "pending" || task.status === "error") {
           actionableRoots.add(`${group.id}:${rootId}`);
@@ -364,7 +374,7 @@ export function buildBoardSnapshot(snapshot: ManagerSnapshot): BoardSnapshot {
           ? "done"
           : card.status === "blocked"
             ? "error"
-            : "running";
+            : card.status === "todo" ? "waiting" : "running";
       if (status === "done" && Date.now() - card.updatedAtMs > DONE_WINDOW_MS) continue;
       const steps: BoardStep[] = [
         { label: `${t("创建")}：${snippet(card.title, 80)}`, atMs: card.createdAtMs },
@@ -411,13 +421,15 @@ export function buildBoardSnapshot(snapshot: ManagerSnapshot): BoardSnapshot {
     const providerId = chat.providerId ?? "cue";
     const direct = { providerId, uuid: chat.accountUuid };
     const memberName = accountName(snapshot, direct);
-    const messages = chat.messages.slice(-MAX_MESSAGES_SCANNED_PER_CHAT);
-    const offset = chat.messages.length - messages.length;
-    messages.forEach((_msg, idx) => {
+    const prompts = promptsFor(chat.messages);
+    const start = chat.messages.length - MAX_MESSAGES_SCANNED_PER_CHAT;
+    chat.messages.forEach((msg, idx) => {
+      if (idx < start && msg.status !== "waiting_approval") return;
       const task = taskFromMessage(snapshot, {
         chatLabel: `${memberName} · ${t("单聊")}`,
         messages: chat.messages,
-        index: offset + idx,
+        prompts,
+        index: idx,
         groupId: null,
         direct,
       });
@@ -444,27 +456,19 @@ export function buildBoardSnapshot(snapshot: ManagerSnapshot): BoardSnapshot {
       mergedCount: 1,
     });
   }
-  // 异常去重：同一成员同类错误只留最新一条，合并数标注在详情里。
-  const deduped: BoardTask[] = [];
-  const errorIndex = new Map<string, BoardTask>();
-  for (const task of tasks.sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
-    if (task.status !== "error") {
-      deduped.push(task);
-      continue;
-    }
-    const dedupeKey = `${task.memberKey}|${task.detail.slice(0, 60)}`;
-    const existing = errorIndex.get(dedupeKey);
-    if (existing) {
-      existing.mergedCount += 1;
-    } else {
-      errorIndex.set(dedupeKey, task);
-      deduped.push(task);
-    }
-  }
+  // 按会话内记录 ID 去重；同一成员的两次独立失败必须可分别重试。
+  const seen = new Set<string>();
+  const deduped = tasks.sort((a, b) => b.updatedAtMs - a.updatedAtMs).filter(task => {
+    if (seen.has(task.id)) return false;
+    seen.add(task.id);
+    return true;
+  });
   const counts: Record<BoardStatus, number> = {
     pending: 0,
     error: 0,
     running: 0,
+    replied: 0,
+    waiting: 0,
     done: 0,
   };
   for (const task of deduped) counts[task.status] += 1;
@@ -479,7 +483,7 @@ export function buildBoardSnapshot(snapshot: ManagerSnapshot): BoardSnapshot {
           STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) ||
           b.updatedAtMs - a.updatedAtMs
       );
-    const current = mine.find((task) => task.status !== "done");
+    const current = mine.find((task) => task.status !== "done" && task.status !== "replied");
     if (current) return `${STATUS_LABEL[current.status]} · ${current.title}`;
     const lastDone = mine.find((task) => task.status === "done");
     if (lastDone) return `${t("最近完成")} · ${lastDone.title}`;
@@ -527,17 +531,17 @@ export function buildBoardSnapshot(snapshot: ManagerSnapshot): BoardSnapshot {
 function isLocked(): boolean {
   // 默认拒绝：Android 上锁态未知（还没查到/查询失败）按锁态处理；
   // 桌面与 iOS 无此通道，lockState.supported=false 时不门控。
-  if (!lockState) return false;
+  if (!lockState) return hooks?.getSnapshot()?.platform === "android";
   return lockState.supported && lockState.locked;
 }
 
 function syncLabel(now: number): { text: string; stale: boolean } {
   if (!lastSyncAtMs) return { text: t("等待数据同步"), stale: true };
   const ageMs = now - lastSyncAtMs;
-  if (ageMs < 60_000) return { text: t("刚刚同步"), stale: false };
+  if (ageMs < 60_000) return { text: t("看板刚更新"), stale: false };
   const mins = Math.floor(ageMs / 60_000);
   return {
-    text: `${mins} ${t("分钟前同步")}${ageMs > STALE_AFTER_MS ? ` · ${t("数据可能过期")}` : ""}`,
+    text: `${mins} ${t("分钟前更新看板")}${ageMs > STALE_AFTER_MS ? ` · ${t("数据可能过期")}` : ""}`,
     stale: ageMs > STALE_AFTER_MS,
   };
 }
@@ -602,7 +606,7 @@ function renderBoard(): void {
   const snapshot = hooks.getSnapshot();
   const now = Date.now();
   const clock = clockLabel(new Date(now));
-  const sync = syncLabel(now);
+
   const locked = isLocked();
   const muted = Math.max(prefs.muteUntilMs, lockState?.muteUntilMs ?? 0) > now;
   if (!snapshot) {
@@ -613,6 +617,7 @@ function renderBoard(): void {
     lastSnapshotRef = snapshot;
     lastSyncAtMs = now;
   }
+  const sync = syncLabel(now);
   const board = buildBoardSnapshot(snapshot);
   const tasks = visibleTasks(board, now);
   const shownTasks = showAllTasks ? tasks : tasks.slice(0, PAGE_SIZE);
@@ -740,6 +745,7 @@ function renderBoard(): void {
     </div>
     <div class="board-title-row">
       <span class="board-title">Cekindo Lab · <span class="${sync.stale ? "board-warn" : ""}">${sync.text}</span></span>
+      ${snapshot.platform === "android" ? '<button class="board-chip" data-board-settings type="button">设置锁屏</button>' : ""}
       ${locked ? "" : `<button class="board-close" data-board-close type="button" aria-label="${t("关闭看板")}">✕</button>`}
     </div>
     ${boardNotice ? `<div class="board-notice">${escapeHtml(boardNotice)}</div>` : ""}
@@ -898,6 +904,10 @@ function bindBoardEvents(board: BoardSnapshot): void {
     });
   };
   on("[data-board-close]", () => closeBoard());
+  on("[data-board-settings]", () => {
+    closeBoard();
+    hooks?.openLockSettings();
+  });
   on<HTMLElement>("[data-board-status]", (el) => {
     const status = el.dataset.boardStatus as BoardStatus;
     statusFilter = statusFilter === status ? null : status;
@@ -1038,6 +1048,7 @@ export function openBoard(options?: { fromLock?: boolean }): void {
   }
   boardOpen = true;
   openedFromLock = Boolean(options?.fromLock);
+  void pollLockState();
   rootEl.style.display = "block";
   renderBoard();
   if (clockTimer === null) {
@@ -1058,6 +1069,7 @@ export function closeBoard(): void {
   boardOpen = false;
   openedFromLock = false;
   if (rootEl) rootEl.style.display = "none";
+  if (clockTimer !== null) { clearInterval(clockTimer); clockTimer = null; }
 }
 
 export function isBoardOpen(): boolean {
@@ -1078,16 +1090,20 @@ export function boardHandleBack(): boolean {
 
 async function pollLockState(): Promise<void> {
   const snapshot = hooks?.getSnapshot();
-  if (!snapshot || snapshot.platform !== "android") return;
+  if (!snapshot || snapshot.platform !== "android" || polling) return;
+  polling = true;
   let next: LockState;
   try {
     next = await invoke<LockState>("get_board_lock_state");
   } catch {
     // 查不到锁态按锁态处理（默认拒绝），但不误开看板：只门控已开的看板动作。
-    if (lockState?.supported) {
+    if (lockState?.supported && !lockState.locked) {
       lockState = { ...lockState, locked: true };
+      if (boardOpen) renderBoard();
     }
     return;
+  } finally {
+    polling = false;
   }
   const wasLocked = lockState?.locked ?? false;
   lockState = next;
@@ -1110,8 +1126,9 @@ async function pollLockState(): Promise<void> {
 export function initBoard(boardHooks: BoardHooks): void {
   hooks = boardHooks;
   if (lockPollTimer !== null) return;
+  window.addEventListener("focus", () => { void pollLockState(); });
   lockPollTimer = window.setInterval(() => {
-    void pollLockState();
+    if (!document.hidden) void pollLockState();
   }, 1500);
   void pollLockState();
   document.addEventListener("visibilitychange", () => {

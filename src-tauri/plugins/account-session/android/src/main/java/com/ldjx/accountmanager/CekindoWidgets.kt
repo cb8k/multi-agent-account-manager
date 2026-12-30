@@ -88,54 +88,110 @@ class CekindoBoardMuteReceiver : BroadcastReceiver() {
 object CekindoPersistentNotification {
     private const val CHANNEL_ID = "cekindo_persistent"
     private const val NOTIFICATION_ID = 90210
+    private const val TEST_ID = 90212
+
+    private fun ensureChannel(manager: NotificationManager) {
+        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+        val channel = NotificationChannel(CHANNEL_ID, "锁屏任务摘要", NotificationManager.IMPORTANCE_DEFAULT)
+        channel.description = "仅展示任务计数，解锁后查看详情"
+        channel.setShowBadge(false)
+        channel.setSound(null, null)
+        channel.enableVibration(false)
+        manager.createNotificationChannel(channel)
+    }
+
+    fun panel(activity: android.app.Activity, action: String): Pair<String, String> {
+        val manager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        ensureChannel(manager)
+        val allowed = manager.areNotificationsEnabled()
+        val blocked = manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE
+        val status = when {
+            !allowed -> "应用通知未获允许"
+            blocked -> "摘要通知类别已关闭"
+            else -> "通知权限已开 · 锁屏显示需实测"
+        }
+        var result = ""
+        when (action) {
+            "settings" -> {
+                val intent = if (allowed) {
+                    Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, CHANNEL_ID)
+                } else Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                intent.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                activity.startActivity(intent)
+            }
+            "enable", "test" -> {
+                if (!allowed && Build.VERSION.SDK_INT >= 33 &&
+                    activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    activity.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9021)
+                    result = "请授权后再发送测试。如没有弹窗，请打开系统通知设置。"
+                } else if (!allowed || blocked) {
+                    result = "请在系统设置中允许通知后重试。"
+                } else if (action == "test") {
+                    val test = NotificationCompat.Builder(activity, CHANNEL_ID)
+                        .setSmallIcon(R.drawable.ic_board_notice)
+                        .setContentTitle("Cekindo Lab · 锁屏测试")
+                        .setContentText("如果锁屏时能读到这行字，摘要就可以显示。")
+                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                        .setTimeoutAfter(120_000L)
+                        .setOnlyAlertOnce(true)
+                        .build()
+                    manager.notify(TEST_ID, test)
+                    result = "已发送测试，等待你实际亮屏确认。"
+                }
+            }
+            "clear" -> manager.cancel(TEST_ID)
+            "check" -> if (allowed && !blocked && CekindoWidgetStore.notificationEnabled(activity)) {
+                refresh(activity)
+            }
+            else -> error("未知通知操作")
+        }
+        return status to result
+    }
+
+    fun sourceRows(payload: JSONObject?): List<String> {
+        val rows = mutableListOf<String>()
+        for ((key, label) in listOf("museCounts" to "Muse", "dotCounts" to "Dot")) {
+            val c = payload?.optJSONObject(key) ?: continue
+            val states = listOf("pending" to "待确认", "error" to "异常", "running" to "进行中",
+                "waiting" to "待执行", "done" to "已完成", "replied" to "已回复")
+            val parts = states.mapNotNull { (field, text) ->
+                c.optInt(field).takeIf { it > 0 }?.let { "$it $text" }
+            }
+            if (parts.isNotEmpty()) rows.add("$label  " + parts.joinToString(" · "))
+        }
+        return rows
+    }
+
+    // 仅从白名单计数构建锁屏文字。旧版 SharedPreferences 也不能泄露聊天摘要。
+    fun summary(payload: JSONObject?): Pair<String, String> {
+        val c = payload?.optJSONObject("boardCounts")
+            ?: return "Cekindo Lab" to "等待任务数据"
+        val title = "${c.optInt("pending")} 待确认 · ${c.optInt("error")} 异常 · ${c.optInt("running")} 进行中"
+        val detail = "${c.optInt("waiting")} 待执行 · ${c.optInt("done")} 已完成 · ${c.optInt("replied")} 已回复"
+        return title to detail
+    }
 
     fun refresh(context: Context) {
         val manager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (!CekindoWidgetStore.notificationEnabled(context)) {
             manager.cancel(NOTIFICATION_ID)
+            manager.cancel(TEST_ID)
             return
         }
         val payload = CekindoWidgetStore.payload(context)
-        val title = payload?.optString("notificationTitle")?.takeIf { it.isNotBlank() }
-            ?: "Cekindo Lab"
-        // 计数摘要（Rust widget_data 组装）：N 待确认 · N 异常 · N 进行中 · N 已完成 · King 额度
-        var text = payload?.optString("notificationText")?.takeIf { it.isNotBlank() }
-            ?: "打开应用后更新看板摘要"
+        val (title, detail) = summary(payload)
         val muted = CekindoWidgetStore.muteUntilMs(context) > System.currentTimeMillis()
-        if (muted) text = "$text · 已静音"
-        // 展开显示前几项任务（待确认/异常/进行中）。
-        val boardLines = payload?.optJSONArray("boardLines")
-        val bigText = buildString {
-            append(text)
-            if (boardLines != null) {
-                for (i in 0 until minOf(boardLines.length(), 5)) {
-                    val item = boardLines.optJSONObject(i) ?: continue
-                    append("\n")
-                    append(item.optString("name"))
-                    append("：")
-                    append(item.optString("line"))
-                }
-            }
-            val updatedAtMs = payload?.optLong("updatedAtMs") ?: 0L
-            if (updatedAtMs > 0) {
-                val ageMins = (System.currentTimeMillis() - updatedAtMs) / 60000L
-                append("\n")
-                append(if (ageMins <= 0L) "刚刚同步" else "${ageMins} 分钟前同步")
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "看板常驻摘要",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "锁屏可见的任务计数与额度摘要，点开进看板"
-                setShowBadge(false)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            }
-            manager.createNotificationChannel(channel)
-        }
+        val text = if (muted) "$detail · 已静音" else detail
+        val updated = payload?.optLong("updatedAtMs") ?: 0L
+        val expandedText = (listOf(text) + sourceRows(payload)).joinToString("\n")
+        val bigText = if (updated > 0) {
+            val time = android.text.format.DateFormat.format("MM-dd HH:mm", updated)
+            "$expandedText\n看板更新 $time · 解锁后查看"
+        } else expandedText
+        ensureChannel(manager)
+        if (!manager.areNotificationsEnabled()) return
         val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?.apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -158,19 +214,13 @@ object CekindoPersistentNotification {
         val counts = payload?.optJSONObject("boardCounts")
         val pending = counts?.optInt("pending") ?: 0
         val running = counts?.optInt("running") ?: 0
-        // Live Updates：仅有待确认/进行中时请求 promoted ongoing（常驻总览不硬套）。
-        // setRequestPromotedOngoing/setShortCriticalText 是 API 37 符号，
-        // compileSdk pin 36 编译期不存在，故反射调用：API 37+ 设备生效，
-        // API 36 及以下反射失败被吞、降级为普通计数通知（功能不删）。
-        // One UI Now Bar 仍受三星白名单 gate，靠开发者选项
-        // 「Live notifications for all apps」。
-        // shortcut: promoted 走反射, compileSdk 升 37 后改直调; Now Bar 靠开发者选项, 实机未验证。
+        // 系统决定是否突出显示，普通摘要始终作为后备。
         val liveNotification: Notification? = if (
             Build.VERSION.SDK_INT >= 36 && (pending > 0 || running > 0) && !muted
         ) {
             runCatching {
                 val builder = Notification.Builder(context, CHANNEL_ID)
-                    .setSmallIcon(context.applicationInfo.icon)
+                    .setSmallIcon(R.drawable.ic_board_notice)
                     .setContentTitle(title)
                     .setContentText(text)
                     .setStyle(Notification.BigTextStyle().bigText(bigText))
@@ -195,14 +245,14 @@ object CekindoPersistentNotification {
                 builder
                     .addAction(
                         Notification.Action.Builder(
-                            Icon.createWithResource(context, context.applicationInfo.icon),
+                            Icon.createWithResource(context, R.drawable.ic_board_notice),
                             "打开看板",
                             contentIntent,
                         ).build()
                     )
                     .addAction(
                         Notification.Action.Builder(
-                            Icon.createWithResource(context, context.applicationInfo.icon),
+                            Icon.createWithResource(context, R.drawable.ic_board_notice),
                             "静音 1 小时",
                             muteIntent,
                         ).build()
@@ -213,7 +263,7 @@ object CekindoPersistentNotification {
             null
         }
         val notification = liveNotification ?: NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(context.applicationInfo.icon)
+            .setSmallIcon(R.drawable.ic_board_notice)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
@@ -223,8 +273,8 @@ object CekindoPersistentNotification {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(contentIntent)
-            .addAction(context.applicationInfo.icon, "打开看板", contentIntent)
-            .addAction(context.applicationInfo.icon, "静音 1 小时", muteIntent)
+            .addAction(R.drawable.ic_board_notice, "打开看板", contentIntent)
+            .addAction(R.drawable.ic_board_notice, "静音 1 小时", muteIntent)
             .build()
         runCatching { manager.notify(NOTIFICATION_ID, notification) }
     }
@@ -256,9 +306,9 @@ object CekindoWidgetRenderer {
         }
     }
 
-    fun render(context: Context, kind: String): RemoteViews {
+    fun render(context: Context, kind: String, lockSafe: Boolean): RemoteViews {
         val payload = CekindoWidgetStore.payload(context)
-        val layout = when (kind) {
+        val layout = if (lockSafe) R.layout.cekindo_widget_task else when (kind) {
             KIND_TASK -> R.layout.cekindo_widget_task
             KIND_MEMBERS -> R.layout.cekindo_widget_members
             KIND_CODING_PLAN -> R.layout.cekindo_widget_coding_plan
@@ -266,6 +316,18 @@ object CekindoWidgetRenderer {
         }
         val views = RemoteViews(context.packageName, layout)
         attachLaunchIntent(context, views)
+        if (lockSafe) {
+            val enabled = CekindoWidgetStore.notificationEnabled(context)
+            val (title, detail) = CekindoPersistentNotification.summary(if (enabled) payload else null)
+            views.setTextViewText(R.id.cekindo_widget_task_big, if (enabled) title else "已关闭")
+            views.setTextViewTextSize(R.id.cekindo_widget_task_big, android.util.TypedValue.COMPLEX_UNIT_SP, 17f)
+            views.setTextViewText(R.id.cekindo_widget_task_label, if (enabled) detail else "在「我」里开启锁屏看板")
+            val sources = if (enabled) CekindoPersistentNotification.sourceRows(payload) else emptyList()
+            views.setTextViewText(R.id.cekindo_widget_task_sub, sources.joinToString("\n").ifEmpty { "解锁后查看详情" })
+            views.setViewVisibility(R.id.cekindo_widget_task_bar, android.view.View.GONE)
+            views.removeAllViews(R.id.cekindo_widget_rows)
+            return views
+        }
         when (kind) {
             KIND_TASK -> fillTask(context, views, payload)
             KIND_MEMBERS -> fillRows(
@@ -394,13 +456,22 @@ object CekindoWidgetRenderer {
 abstract class CekindoBaseWidgetProvider : AppWidgetProvider() {
     protected abstract val kind: String
 
+    override fun onAppWidgetOptionsChanged(
+        context: Context, manager: AppWidgetManager, id: Int, options: android.os.Bundle,
+    ) {
+        onUpdate(context, manager, intArrayOf(id))
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
     ) {
         for (id in appWidgetIds) {
-            appWidgetManager.updateAppWidget(id, CekindoWidgetRenderer.render(context, kind))
+            val category = appWidgetManager.getAppWidgetOptions(id)
+                .getInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY, 0)
+            val safe = category != android.appwidget.AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN
+            appWidgetManager.updateAppWidget(id, CekindoWidgetRenderer.render(context, kind, safe))
         }
     }
 }
