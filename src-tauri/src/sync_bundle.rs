@@ -88,6 +88,8 @@ pub struct SyncAppPreferences {
   pub translation_muse_uuids: Vec<String>,
   #[serde(default)]
   pub muse_video_auto_switch_enabled: Option<bool>,
+  #[serde(default)]
+  pub muse_direct_include_history: Option<bool>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub muse_video_switch_scope: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1714,6 +1716,132 @@ struct GithubGistApiResp {
   files: BTreeMap<String, Option<GithubGistFileEntry>>,
 }
 
+fn sync_method_allows_timeout_retry(method: &reqwest::Method, path: &str) -> bool {
+  matches!(
+    *method,
+    reqwest::Method::GET | reqwest::Method::HEAD | reqwest::Method::PUT
+  ) || path.ends_with("/v1/auth/login")
+}
+
+fn is_retryable_sync_transport_error(err: &reqwest::Error, allow_timeout_retry: bool) -> bool {
+  if err.status().is_some() {
+    return false;
+  }
+  if allow_timeout_retry {
+    err.is_connect() || err.is_timeout() || err.is_request()
+  } else {
+    err.is_connect()
+  }
+}
+
+fn format_sync_error_chain(chain: &str, is_timeout: bool, is_connect: bool) -> String {
+  let low = chain.to_ascii_lowercase();
+  let summary = if is_timeout || low.contains("timed out") || low.contains("deadline") {
+    "连接超时（可能受网络或代理节点抖动影响）"
+  } else if low.contains("dns error")
+    || low.contains("failed to lookup address")
+    || low.contains("name or service not known")
+    || low.contains("nodename nor servname")
+  {
+    "域名解析失败，请检查 DNS 或网络设置"
+  } else if low.contains("connection refused") || low.contains("os error 61") || low.contains("os error 10061") {
+    "连接被拒绝（请检查本机系统代理端口或目标服务状态）"
+  } else if low.contains("connection reset")
+    || low.contains("unexpected eof")
+    || low.contains("early eof")
+    || low.contains("broken pipe")
+    || low.contains("close_notify")
+    || low.contains("os error 54")
+    || low.contains("os error 104")
+    || low.contains("os error 10054")
+  {
+    "连接或 TLS 握手被中断，请稍后重试或切换代理节点"
+  } else if is_connect || low.contains("proxy") {
+    "建立连接失败，请检查网络或本机系统代理"
+  } else {
+    "请求发送失败，请检查网络或代理设置"
+  };
+  let short_detail: String = chain.chars().take(180).collect();
+  if short_detail.trim().is_empty() {
+    summary.to_string()
+  } else {
+    format!("{summary}（{short_detail}）")
+  }
+}
+
+fn format_sync_reqwest_error(err: &reqwest::Error) -> String {
+  use std::error::Error as _;
+  let mut parts = vec![err.to_string()];
+  let mut cur = err.source();
+  while let Some(src) = cur {
+    let s = src.to_string();
+    if !s.trim().is_empty() && !parts.iter().any(|p| p == &s) {
+      parts.push(s);
+    }
+    cur = src.source();
+  }
+  let chain = parts.join(" -> ");
+  format_sync_error_chain(&chain, err.is_timeout(), err.is_connect())
+}
+
+async fn send_sync_request_with_retry(
+  default_client: &reqwest::Client,
+  http_method: &reqwest::Method,
+  url: &Url,
+  headers: &HashMap<String, String>,
+  body: Option<&str>,
+  user_agent: &str,
+  timeout_secs: u64,
+  err_label: &str,
+) -> Result<reqwest::Response, String> {
+  let build_req = |client: &reqwest::Client| {
+    let mut req = client.request(http_method.clone(), url.clone());
+    for (k, v) in headers {
+      req = req.header(k.as_str(), v.as_str());
+    }
+    if let Some(payload) = body {
+      req = req.body(payload.to_string());
+    }
+    req
+  };
+
+  let allow_timeout_retry = sync_method_allows_timeout_retry(http_method, url.path());
+  let mut last_err: Option<reqwest::Error> = None;
+  for attempt in 0..2 {
+    if attempt > 0 {
+      tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    match build_req(default_client).send().await {
+      Ok(resp) => return Ok(resp),
+      Err(err) => {
+        if !is_retryable_sync_transport_error(&err, allow_timeout_retry) {
+          return Err(format!("连接{err_label}服务失败: {}", format_sync_reqwest_error(&err)));
+        }
+        last_err = Some(err);
+      }
+    }
+  }
+
+  // Fallback once without system proxy in case the local proxy transiently stalls or drops TLS
+  let direct_client = crate::platform::new_reqwest_client_builder()
+    .user_agent(user_agent)
+    .no_proxy()
+    .redirect(reqwest::redirect::Policy::none())
+    .connect_timeout(Duration::from_secs(12))
+    .timeout(Duration::from_secs(timeout_secs))
+    .build();
+  if let Ok(direct) = direct_client {
+    if let Ok(resp) = build_req(&direct).send().await {
+      return Ok(resp);
+    }
+  }
+
+  match last_err {
+    Some(err) => Err(format!("连接{err_label}服务失败: {}", format_sync_reqwest_error(&err))),
+    None => Err(format!("连接{err_label}服务失败")),
+  }
+}
+
 async fn sync_http_request_with_redirects(
   method: &str,
   raw_url: &str,
@@ -1743,17 +1871,17 @@ async fn sync_http_request_with_redirects(
   let can_follow_preserve = allow_redirect && matches!(method, "PUT" | "MKCOL");
 
   for hop in 0..=5 {
-    let mut req = client.request(http_method.clone(), current_url.clone());
-    for (k, v) in &headers {
-      req = req.header(k.as_str(), v.as_str());
-    }
-    if let Some(ref payload) = body {
-      req = req.body(payload.clone());
-    }
-    let mut resp = req
-      .send()
-      .await
-      .map_err(|e| format!("连接{err_label}服务失败: {e}"))?;
+    let mut resp = send_sync_request_with_retry(
+      &client,
+      &http_method,
+      &current_url,
+      &headers,
+      body.as_deref(),
+      user_agent,
+      timeout_secs,
+      err_label,
+    )
+    .await?;
     let status = resp.status().as_u16();
     let should_follow = (can_follow_read && matches!(status, 301 | 302 | 303 | 307 | 308))
       || (can_follow_preserve && matches!(status, 307 | 308));
@@ -2647,6 +2775,11 @@ mod tests {
         cue_agents: Vec::new(),
         active_cue_agent_uid: None,
         video_quota_cooldown_until_ms: None,
+        video_quota_cooldown_kind: None,
+        video_quota_cooldown_reason: None,
+        video_quota_streak: 0,
+        video_completed_timestamps_ms: Vec::new(),
+        video_observed_daily_cap: None,
       }],
       account_cookies: cookies,
       dot_oauth_credentials: BTreeMap::new(),
@@ -2879,5 +3012,27 @@ mod tests {
     assert!(is_webdav_root_dir_url("https://example.com/WebDAV/"));
     assert!(is_webdav_root_dir_url("https://example.com/"));
     assert!(!is_webdav_root_dir_url("https://dav.jianguoyun.com/dav/diehao/"));
+  }
+
+  #[test]
+  fn sync_error_formatter_expands_root_causes() {
+    let timeout_msg = format_sync_error_chain("error sending request -> operation timed out", true, false);
+    assert!(timeout_msg.contains("连接超时"));
+    let eof_msg = format_sync_error_chain("error sending request -> unexpected eof during handshake", false, true);
+    assert!(eof_msg.contains("TLS 握手被中断"));
+    let dns_msg = format_sync_error_chain("failed to lookup address information", false, true);
+    assert!(dns_msg.contains("域名解析失败"));
+    let refused_msg = format_sync_error_chain("tcp connect error -> Connection refused (os error 61)", false, true);
+    assert!(refused_msg.contains("连接被拒绝"));
+  }
+
+  #[test]
+  fn sync_timeout_retry_only_allows_idempotent_or_login() {
+    assert!(sync_method_allows_timeout_retry(&reqwest::Method::GET, "/v1/sync/pull"));
+    assert!(sync_method_allows_timeout_retry(&reqwest::Method::HEAD, "/v1/sync/head"));
+    assert!(sync_method_allows_timeout_retry(&reqwest::Method::PUT, "/dav/maam.bin"));
+    assert!(sync_method_allows_timeout_retry(&reqwest::Method::POST, "/v1/auth/login"));
+    assert!(!sync_method_allows_timeout_retry(&reqwest::Method::POST, "/v1/auth/register"));
+    assert!(!sync_method_allows_timeout_retry(&reqwest::Method::POST, "/v1/sync/push"));
   }
 }

@@ -15,7 +15,32 @@ const PRO_PUBLIC_KEY_B64: &str = match option_env!("DIEHAO_PRO_PUBLIC_KEY_B64") 
 };
 
 const SPONSORS_SIGN_PREFIX: &str = "DHSPN1";
-static UI_ENGLISH: AtomicBool = AtomicBool::new(false);
+static UI_ENGLISH: AtomicBool = AtomicBool::new(true);
+
+pub fn is_chinese_locale_tag(raw: &str) -> bool {
+  let trimmed = raw.trim().to_ascii_lowercase();
+  if trimmed.is_empty() {
+    return false;
+  }
+  let base = trimmed
+    .split(['.', '@'])
+    .next()
+    .unwrap_or("")
+    .replace('_', "-");
+  base == "zh" || base.starts_with("zh-")
+}
+
+pub fn detect_default_ui_english() -> bool {
+  for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+    if let Ok(val) = std::env::var(key) {
+      let trimmed = val.trim();
+      if !trimmed.is_empty() {
+        return !is_chinese_locale_tag(trimmed);
+      }
+    }
+  }
+  true
+}
 
 pub fn set_ui_language(english: bool) {
   UI_ENGLISH.store(english, Ordering::Relaxed);
@@ -93,6 +118,8 @@ pub struct SponsorItem {
   pub start_at_ms: i64,
   #[serde(default)]
   pub end_at_ms: i64,
+  #[serde(default, flatten)]
+  pub extra: std::collections::HashMap<String, Value>,
 }
 
 fn default_placements() -> Vec<String> {
@@ -158,6 +185,8 @@ pub struct SponsorsPayload {
   pub items: Vec<SponsorItem>,
   pub version: i64,
   pub updated_at_ms: i64,
+  #[serde(default, flatten)]
+  pub extra: std::collections::HashMap<String, Value>,
 }
 
 impl SponsorsPayload {
@@ -177,6 +206,7 @@ impl SponsorsPayload {
       items: Vec::new(),
       version: 0,
       updated_at_ms: 0,
+      extra: std::collections::HashMap::new(),
     }
   }
 }
@@ -193,6 +223,8 @@ pub struct LotteryPrize {
   pub count: usize,
   #[serde(default)]
   pub link_url: String,
+  #[serde(default, flatten)]
+  pub extra: std::collections::HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,6 +261,8 @@ pub struct LotteryRound {
   pub entry_count: i64,
   #[serde(default)]
   pub winner_count: i64,
+  #[serde(default, flatten)]
+  pub extra: std::collections::HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,6 +297,8 @@ pub struct LotteryWinItem {
   pub issued_at_ms: i64,
   #[serde(default)]
   pub claimed_at_ms: i64,
+  #[serde(default, flatten)]
+  pub extra: std::collections::HashMap<String, Value>,
 }
 
 fn default_empty_obj() -> Value {
@@ -277,6 +313,30 @@ pub struct LotteryPublicWinner {
   #[serde(default)]
   pub prize_name_en: String,
   pub prize_kind: String,
+  #[serde(default, flatten)]
+  pub extra: std::collections::HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LotteryRoundEntry {
+  pub round: LotteryRound,
+  #[serde(default)]
+  pub preview_mode: bool,
+  #[serde(default)]
+  pub need_email_bind: bool,
+  #[serde(default)]
+  pub joined: bool,
+  #[serde(default)]
+  pub eligible: bool,
+  #[serde(default)]
+  pub ineligible_reason: String,
+  #[serde(default)]
+  pub my_win: Option<LotteryWinItem>,
+  #[serde(default)]
+  pub winners: Vec<LotteryPublicWinner>,
+  #[serde(default, flatten)]
+  pub extra: std::collections::HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,12 +348,16 @@ pub struct LotteryCurrentPayload {
   pub need_email_bind: bool,
   pub unclaimed_count: i64,
   pub round: Option<LotteryRound>,
+  #[serde(default)]
+  pub rounds: Vec<LotteryRoundEntry>,
   pub joined: bool,
   pub eligible: bool,
   pub ineligible_reason: String,
   pub my_win: Option<LotteryWinItem>,
   pub my_wins: Vec<LotteryWinItem>,
   pub winners: Vec<LotteryPublicWinner>,
+  #[serde(default, flatten)]
+  pub extra: std::collections::HashMap<String, Value>,
 }
 
 impl LotteryCurrentPayload {
@@ -304,12 +368,14 @@ impl LotteryCurrentPayload {
       need_email_bind: false,
       unclaimed_count: 0,
       round: None,
+      rounds: Vec::new(),
       joined: false,
       eligible: false,
       ineligible_reason: String::new(),
       my_win: None,
       my_wins: Vec::new(),
       winners: Vec::new(),
+      extra: std::collections::HashMap::new(),
     }
   }
 }
@@ -320,6 +386,8 @@ pub struct MyWinsPayload {
   pub logged_in: bool,
   pub unclaimed_count: i64,
   pub items: Vec<LotteryWinItem>,
+  #[serde(default, flatten)]
+  pub extra: std::collections::HashMap<String, Value>,
 }
 
 impl MyWinsPayload {
@@ -328,8 +396,21 @@ impl MyWinsPayload {
       logged_in: false,
       unclaimed_count: 0,
       items: Vec::new(),
+      extra: std::collections::HashMap::new(),
     }
   }
+}
+
+fn collect_extra_fields(val: &Value, known_keys: &[&str]) -> std::collections::HashMap<String, Value> {
+  let mut extra = std::collections::HashMap::new();
+  if let Some(obj) = val.as_object() {
+    for (k, v) in obj {
+      if !known_keys.contains(&k.as_str()) {
+        extra.insert(k.clone(), v.clone());
+      }
+    }
+  }
+  extra
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -478,11 +559,16 @@ fn resolve_same_origin_token<'a>(
 
 fn shared_http_client() -> Result<&'static reqwest::Client, String> {
   let res = SHARED_HTTP_CLIENT.get_or_init(|| {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Ok(hv) = reqwest::header::HeaderValue::from_str(env!("CARGO_PKG_VERSION")) {
+      headers.insert("X-App-Version", hv);
+    }
     crate::platform::new_reqwest_client_builder()
       .user_agent(format!(
         "multi-agent-account-manager/{}",
         env!("CARGO_PKG_VERSION")
       ))
+      .default_headers(headers)
       .build()
       .map_err(|e| format!("初始化网络客户端失败: {e}"))
   });
@@ -776,6 +862,25 @@ fn sanitize_sponsors(val: &Value, version: i64, updated_at_ms: i64) -> SponsorsP
     items,
     version,
     updated_at_ms,
+    extra: collect_extra_fields(
+      val,
+      &[
+        "enabled",
+        "visibility",
+        "previewMode",
+        "bannerDismissible",
+        "sidebarLayout",
+        "carouselIntervalSec",
+        "carouselOrder",
+        "entryText",
+        "entryBadge",
+        "title",
+        "subtitle",
+        "items",
+        "version",
+        "updatedAtMs",
+      ],
+    ),
   }
 }
 
@@ -1003,6 +1108,8 @@ pub struct AnnouncementItem {
   pub pinned: bool,
   #[serde(default)]
   pub updated_at_ms: i64,
+  #[serde(default, flatten)]
+  pub extra: std::collections::HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1011,6 +1118,8 @@ pub struct AnnouncementsPayload {
   pub version: i64,
   pub updated_at_ms: i64,
   pub items: Vec<AnnouncementItem>,
+  #[serde(default, flatten)]
+  pub extra: std::collections::HashMap<String, Value>,
 }
 
 impl AnnouncementsPayload {
@@ -1019,6 +1128,7 @@ impl AnnouncementsPayload {
       version: 0,
       updated_at_ms: 0,
       items: Vec::new(),
+      extra: std::collections::HashMap::new(),
     }
   }
 }
@@ -1083,6 +1193,7 @@ pub async fn fetch_announcements(
     version: body.get("version").and_then(|v| v.as_i64()).unwrap_or(0),
     updated_at_ms: body.get("updatedAtMs").and_then(|v| v.as_i64()).unwrap_or(0),
     items,
+    extra: collect_extra_fields(&body, &["ok", "version", "updatedAtMs", "items"]),
   };
   *cache_lock.lock().await = Some(AnnouncementsCacheEntry {
     cache_key,
@@ -1202,31 +1313,89 @@ pub async fn fetch_current_lottery(
         .count() as i64
     });
 
+  let mut rounds: Vec<LotteryRoundEntry> = body
+    .get("rounds")
+    .and_then(|v| serde_json::from_value::<Vec<LotteryRoundEntry>>(v.clone()).ok())
+    .unwrap_or_default();
+  for entry in &mut rounds {
+    for p in &mut entry.round.prizes {
+      if !p.link_url.is_empty() && !is_safe_external_link_url(&p.link_url) {
+        p.link_url.clear();
+      }
+    }
+    if let Some(ref mut w) = entry.my_win {
+      if !w.link_url.is_empty() && !is_safe_external_link_url(&w.link_url) {
+        w.link_url.clear();
+      }
+    }
+  }
+
+  let preview_mode = body
+    .get("previewMode")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false);
+  let need_email_bind = body
+    .get("needEmailBind")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false);
+  let joined = body.get("joined").and_then(|v| v.as_bool()).unwrap_or(false);
+  let eligible = body.get("eligible").and_then(|v| v.as_bool()).unwrap_or(false);
+  let ineligible_reason = body
+    .get("ineligibleReason")
+    .and_then(|v| v.as_str())
+    .unwrap_or("")
+    .to_string();
+
+  if rounds.is_empty() {
+    if let Some(ref r) = round {
+      rounds.push(LotteryRoundEntry {
+        round: r.clone(),
+        preview_mode,
+        need_email_bind,
+        joined,
+        eligible,
+        ineligible_reason: ineligible_reason.clone(),
+        my_win: my_win.clone(),
+        winners: winners.clone(),
+        extra: std::collections::HashMap::new(),
+      });
+    }
+  }
+
   let payload = LotteryCurrentPayload {
     logged_in: body
       .get("loggedIn")
       .and_then(|v| v.as_bool())
       .unwrap_or(clean_token.is_some()),
-    preview_mode: body
-      .get("previewMode")
-      .and_then(|v| v.as_bool())
-      .unwrap_or(false),
-    need_email_bind: body
-      .get("needEmailBind")
-      .and_then(|v| v.as_bool())
-      .unwrap_or(false),
+    preview_mode,
+    need_email_bind,
     unclaimed_count,
     round,
-    joined: body.get("joined").and_then(|v| v.as_bool()).unwrap_or(false),
-    eligible: body.get("eligible").and_then(|v| v.as_bool()).unwrap_or(false),
-    ineligible_reason: body
-      .get("ineligibleReason")
-      .and_then(|v| v.as_str())
-      .unwrap_or("")
-      .to_string(),
+    rounds,
+    joined,
+    eligible,
+    ineligible_reason,
     my_win,
     my_wins,
     winners,
+    extra: collect_extra_fields(
+      &body,
+      &[
+        "ok",
+        "loggedIn",
+        "previewMode",
+        "needEmailBind",
+        "unclaimedCount",
+        "round",
+        "rounds",
+        "joined",
+        "eligible",
+        "ineligibleReason",
+        "myWin",
+        "myWins",
+        "winners",
+      ],
+    ),
   };
 
   let mut guard = cache_lock.lock().await;
@@ -1288,6 +1457,7 @@ pub async fn fetch_my_wins(
     logged_in: true,
     unclaimed_count,
     items,
+    extra: collect_extra_fields(&body, &["ok", "loggedIn", "unclaimedCount", "items"]),
   }
 }
 
@@ -1463,11 +1633,29 @@ pub async fn send_account_email_code(
   email: &str,
   turnstile_token: Option<&str>,
 ) -> Result<String, String> {
+  static LOCAL_EMAIL_COOLDOWN: OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+    OnceLock::new();
+  const COOLDOWN_WINDOW: Duration = Duration::from_secs(60);
+
   let clean_base = is_allowed_server_base(base_url)
     .ok_or_else(|| "服务端地址无效".to_string())?;
   let clean_email = email.trim();
   if clean_email.is_empty() {
     return Err("请输入邮箱地址".to_string());
+  }
+  let cd_key = clean_email.to_ascii_lowercase();
+  {
+    let map = LOCAL_EMAIL_COOLDOWN.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+      guard.retain(|_, ts| ts.elapsed() < COOLDOWN_WINDOW);
+      if let Some(last) = guard.get(&cd_key) {
+        let elapsed = last.elapsed();
+        if elapsed < COOLDOWN_WINDOW {
+          let wait = (COOLDOWN_WINDOW - elapsed).as_secs().max(1);
+          return Err(format!("发送过于频繁，请 {wait} 秒后再试"));
+        }
+      }
+    }
   }
   let client = shared_http_client()?;
   let url = format!("{clean_base}/v1/auth/email/send-code");
@@ -1488,6 +1676,12 @@ pub async fn send_account_email_code(
   let text = resp.text().await.unwrap_or_default();
   if !status.is_success() {
     return Err(extract_api_error(status, &text));
+  }
+  if let Ok(mut guard) = LOCAL_EMAIL_COOLDOWN
+    .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+    .lock()
+  {
+    guard.insert(cd_key, std::time::Instant::now());
   }
   let msg = serde_json::from_str::<Value>(&text)
     .ok()
@@ -1569,6 +1763,7 @@ mod tests {
       visibility: default_public_visibility(),
       start_at_ms: 0,
       end_at_ms,
+      extra: std::collections::HashMap::new(),
     });
     p
   }
@@ -1634,5 +1829,15 @@ mod tests {
     assert_eq!(item.display_mode, "modal");
     assert!(item.pinned);
     assert!(item.action_url.is_empty());
+  }
+
+  #[test]
+  fn chinese_locale_tag_matches_simplified_and_traditional_only() {
+    for tag in ["zh", "zh-CN", "zh_CN.UTF-8", "zh-SG", "zh-Hans", "zh-TW", "zh_TW", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-TW", "ZH-hk"] {
+      assert!(is_chinese_locale_tag(tag), "expected Chinese locale for {tag}");
+    }
+    for tag in ["", "   ", "en", "en-US", "ja-JP", "ko-KR", "fr-FR", "de_DE.UTF-8", "C", "POSIX", "zhx"] {
+      assert!(!is_chinese_locale_tag(tag), "expected English fallback for {tag}");
+    }
   }
 }

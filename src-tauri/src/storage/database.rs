@@ -89,7 +89,7 @@ fn cache_start(messages: &[GroupChatMessage], limit: usize) -> usize {
   }
   for (position, message) in messages.iter().enumerate() {
     if matches!(message.status, GroupReplyStatus::Queued | GroupReplyStatus::Sending
-      | GroupReplyStatus::Streaming | GroupReplyStatus::WaitingApproval)
+      | GroupReplyStatus::Streaming | GroupReplyStatus::Reconciling | GroupReplyStatus::WaitingApproval)
       || message.task.as_ref().is_some_and(|task| task.submission_unconfirmed)
     {
       let parent = message.task.as_ref().and_then(|task| {
@@ -414,10 +414,11 @@ fn recover_interrupted(store: &mut AccountsStoreFile) -> bool {
     chat.messages.iter_mut().chain(chat.archived_topics.iter_mut().flat_map(|topic| &mut topic.messages))
   });
   for message in groups.chain(direct) {
-    if matches!(message.status, GroupReplyStatus::Queued | GroupReplyStatus::Sending | GroupReplyStatus::Streaming) {
+    if matches!(message.status, GroupReplyStatus::Queued | GroupReplyStatus::Sending | GroupReplyStatus::Streaming | GroupReplyStatus::Reconciling) {
       changed = true;
       if let Some(task) = &mut message.task {
-        task.submission_unconfirmed |= message.status == GroupReplyStatus::Streaming;
+        task.submission_unconfirmed |=
+          matches!(message.status, GroupReplyStatus::Streaming | GroupReplyStatus::Reconciling);
       }
       if message.task.is_some() || message.content.trim().is_empty() {
         message.status = GroupReplyStatus::Error;
@@ -532,8 +533,125 @@ impl Database {
     Ok((database, store))
   }
 
+  fn try_save_single_message(
+    &mut self,
+    store: &AccountsStoreFile,
+    target_id: &str,
+  ) -> DbResult<bool> {
+    let mut found: Option<(String, usize, &GroupChatMessage)> = None;
+    for group in &store.group_chats {
+      if let Some(offset) = group.messages.iter().position(|m| m.id == target_id) {
+        found = Some((format!("group:{}", group.id), offset, &group.messages[offset]));
+        break;
+      }
+    }
+    if found.is_none() {
+      'direct_search: for chat in &store.cue_direct_chats {
+        let id = chat_id(chat);
+        if let Some(offset) = chat.messages.iter().position(|m| m.id == target_id) {
+          found = Some((
+            direct_owner(&id, chat.active_topic_id.as_deref()),
+            offset,
+            &chat.messages[offset],
+          ));
+          break;
+        }
+        for topic in &chat.archived_topics {
+          if let Some(offset) = topic.messages.iter().position(|m| m.id == target_id) {
+            found = Some((
+              direct_owner(&id, Some(&topic.id)),
+              offset,
+              &topic.messages[offset],
+            ));
+            break 'direct_search;
+          }
+        }
+      }
+    }
+    let Some((owner, offset, message)) = found else {
+      return Ok(false);
+    };
+    let Some(&base) = self.index.starts.get(&owner) else {
+      return Ok(false);
+    };
+    let position = base + offset;
+    let msg_key = ("messages", owner.clone(), target_id.to_owned());
+    let Some(&(existing_pos, _)) = self.index.rows.get(&msg_key) else {
+      return Ok(false);
+    };
+    if existing_pos != position {
+      return Ok(false);
+    }
+
+    let (msg_payload, task_data) = if let Some(task) = &message.task {
+      let mut body = message.clone();
+      body.task = None;
+      let mp = serde_json::to_string(&body)?;
+      let tp = serde_json::to_string(task)?;
+      let th: [u8; 32] = Sha256::digest(tp.as_bytes()).into();
+      (mp, Some((tp, th)))
+    } else {
+      (serde_json::to_string(message)?, None)
+    };
+    let msg_hash: [u8; 32] = Sha256::digest(msg_payload.as_bytes()).into();
+    let msg_stamp = (position, msg_hash);
+    let task_key = ("tasks", owner.clone(), target_id.to_owned());
+
+    let msg_changed = self.index.rows.get(&msg_key) != Some(&msg_stamp);
+    let task_upsert = task_data
+      .as_ref()
+      .is_some_and(|(_, th)| self.index.rows.get(&task_key) != Some(&(position, *th)));
+    let task_delete = task_data.is_none() && self.index.rows.contains_key(&task_key);
+
+    if !msg_changed && !task_upsert && !task_delete {
+      return Ok(true);
+    }
+
+    let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if msg_changed {
+      transaction
+        .prepare_cached(
+          "INSERT INTO messages(owner,id,position,payload) VALUES(?1,?2,?3,?4)
+           ON CONFLICT(owner,id) DO UPDATE SET position=excluded.position,payload=excluded.payload",
+        )?
+        .execute(params![&owner, target_id, position, &msg_payload])?;
+    }
+    if task_upsert {
+      if let Some((ref tp, _)) = task_data {
+        transaction
+          .prepare_cached(
+            "INSERT INTO tasks(owner,id,payload) VALUES(?1,?2,?3)
+             ON CONFLICT(owner,id) DO UPDATE SET payload=excluded.payload",
+          )?
+          .execute(params![&owner, target_id, tp])?;
+      }
+    } else if task_delete {
+      transaction
+        .prepare_cached("DELETE FROM tasks WHERE owner=?1 AND id=?2")?
+        .execute(params![&owner, target_id])?;
+    }
+    transaction.commit()?;
+
+    if msg_changed {
+      self.index.rows.insert(msg_key, msg_stamp);
+    }
+    if task_upsert {
+      if let Some((_, th)) = task_data {
+        self.index.rows.insert(task_key, (position, th));
+      }
+    } else if task_delete {
+      self.index.rows.remove(&task_key);
+    }
+    Ok(true)
+  }
+
   fn save(&mut self, store: &mut AccountsStoreFile, messages: MessageWrites<'_>) -> DbResult<()> {
     prepare_topics(store);
+    if let MessageWrites::Only(target_id) = messages {
+      if self.try_save_single_message(store, target_id)? {
+        return Ok(());
+      }
+    }
     if matches!(messages, MessageWrites::All) {
       self.filter_history(store)?;
     }
@@ -612,6 +730,44 @@ impl AccountStorage {
       *messages = history;
     }
     Ok(())
+  }
+
+  pub fn search_group_messages(
+    &self,
+    group_id: &str,
+    query: &str,
+    limit: usize,
+  ) -> Result<Vec<GroupChatMessage>, String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() || limit == 0 {
+      return Ok(Vec::new());
+    }
+    let Some(database) = &self.database else {
+      return Ok(Vec::new());
+    };
+    let database = database.lock().map_err(|_| "数据库状态异常".to_string())?;
+    let owner = format!("group:{group_id}");
+    let mut statement = database
+      .connection
+      .prepare_cached("SELECT payload FROM messages WHERE owner=?1 ORDER BY position DESC")
+      .map_err(|e| format!("查询群聊历史失败: {e}"))?;
+    let rows = statement
+      .query_map(params![owner], |row| row.get::<_, String>(0))
+      .map_err(|e| format!("读取群聊历史失败: {e}"))?;
+    let mut hits = Vec::new();
+    for raw in rows {
+      let Ok(payload) = raw else { continue };
+      let Ok(msg) = serde_json::from_str::<GroupChatMessage>(&payload) else {
+        continue;
+      };
+      if msg.content.to_lowercase().contains(&q) || msg.sender_name.to_lowercase().contains(&q) {
+        hits.push(msg);
+        if hits.len() >= limit {
+          break;
+        }
+      }
+    }
+    Ok(hits)
   }
 
   pub fn find_sync_blob_sha256(&self, safe_name: &str) -> Option<String> {
@@ -919,5 +1075,54 @@ mod tests {
     assert!(notice.is_some());
     assert!(storage.error().is_some());
     assert!(storage.save(&mut store, MessageWrites::All).is_err());
+  }
+
+  #[test]
+  fn single_message_fast_path_persists_updates_task_removal_and_falls_back_for_new_messages() {
+    let dir = TempDir::new("single-fast-path");
+    let legacy = dir.0.join("accounts.json");
+    let (mut storage, mut store, _) = AccountStorage::open(&legacy);
+
+    let mut m1 = make_msg("m1", "assistant", "draft", GroupReplyStatus::Streaming);
+    m1.task = Some(Box::new(GroupReplyTask::new("m0", "prompt", GroupTaskKind::Reply)));
+    let msgs = vec![
+      make_msg("m0", "user", "hi", GroupReplyStatus::Done),
+      m1,
+    ];
+    store.group_chats.push(make_group("g1", msgs));
+    storage.save(&mut store, MessageWrites::All).unwrap();
+
+    // Update existing message content, status, and task via fast path
+    {
+      let msg = &mut store.group_chats[0].messages[1];
+      msg.content = "updated content".to_string();
+      msg.task.as_mut().unwrap().submission_unconfirmed = true;
+    }
+    storage.save(&mut store, MessageWrites::Only("m1")).unwrap();
+
+    // Clear task and mark Done via fast path
+    {
+      let msg = &mut store.group_chats[0].messages[1];
+      msg.content = "final reply".to_string();
+      msg.status = GroupReplyStatus::Done;
+      msg.task = None;
+    }
+    storage.save(&mut store, MessageWrites::Only("m1")).unwrap();
+
+    // Newly pushed message not yet in index falls back cleanly to full save
+    store.group_chats[0]
+      .messages
+      .push(make_msg("m2", "user", "follow-up", GroupReplyStatus::Done));
+    storage.save(&mut store, MessageWrites::Only("m2")).unwrap();
+
+    drop(storage);
+    let (_, restored, notice) = AccountStorage::open(&legacy);
+    assert!(notice.is_none());
+    let restored_msgs = &restored.group_chats[0].messages;
+    assert_eq!(restored_msgs.len(), 3);
+    assert_eq!(restored_msgs[1].content, "final reply");
+    assert_eq!(restored_msgs[1].status, GroupReplyStatus::Done);
+    assert!(restored_msgs[1].task.is_none());
+    assert_eq!(restored_msgs[2].id, "m2");
   }
 }

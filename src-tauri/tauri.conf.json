@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Cekindo Lab",
-  "version": "0.9.17",
+  "version": "0.9.20",
   "identifier": "com.ldjx.accountmanager",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -12,13 +12,14 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' hotdist: http://hotdist.localhost https://hotdist.localhost; style-src 'self' 'unsafe-inline' hotdist: http://hotdist.localhost https://hotdist.localhost; img-src 'self' data: blob: hotdist: http://hotdist.localhost https://hotdist.localhost; media-src 'self' data: blob: hotdist: http://hotdist.localhost https://hotdist.localhost; font-src 'self' data: hotdist: http://hotdist.localhost https://hotdist.localhost; frame-src 'self' data: blob: musespace: http://musespace.localhost https:; object-src 'self' data: blob:; worker-src 'self' blob: hotdist: http://hotdist.localhost https://hotdist.localhost; connect-src ipc: http://ipc.localhost https://ipc.localhost http://tauri.localhost https://tauri.localhost hotdist: http://hotdist.localhost https://hotdist.localhost"
+      "dangerousDisableAssetCspModification": ["style-src"],
+      "csp": "default-src 'self'; script-src 'self' hotdist: http://hotdist.localhost https://hotdist.localhost; style-src 'self' 'unsafe-inline' hotdist: http://hotdist.localhost https://hotdist.localhost; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: hotdist: http://hotdist.localhost https://hotdist.localhost; media-src 'self' data: blob: hotdist: http://hotdist.localhost https://hotdist.localhost; font-src 'self' data: hotdist: http://hotdist.localhost https://hotdist.localhost; frame-src 'self' data: blob: musespace: http://musespace.localhost https:; object-src 'self' data: blob:; worker-src 'self' blob: hotdist: http://hotdist.localhost https://hotdist.localhost; connect-src ipc: http://ipc.localhost https://ipc.localhost http://tauri.localhost https://tauri.localhost hotdist: http://hotdist.localhost https://hotdist.localhost"
     }
   },
   "bundle": {
     "active": true,
     "shortDescription": "AI 助手账号切换器",
-    "targets": ["dmg", "nsis"],
+    "targets": ["dmg", "nsis", "deb", "appimage"],
     "macOS": {
       "minimumSystemVersion": "13.0"
     },

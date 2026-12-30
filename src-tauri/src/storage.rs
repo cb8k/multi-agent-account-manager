@@ -111,6 +111,8 @@ pub struct WebDavConfig {
   #[serde(default)]
   pub last_remote_exported_at_ms: u64,
   #[serde(default)]
+  pub last_remote_revision: u64,
+  #[serde(default)]
   pub last_sync_status: String,
 }
 
@@ -161,6 +163,7 @@ impl Default for WebDavConfig {
       sync_passphrase: String::new(),
       last_sync_at_ms: 0,
       last_remote_exported_at_ms: 0,
+      last_remote_revision: 0,
       last_sync_status: String::new(),
     }
   }
@@ -779,7 +782,7 @@ pub struct AppSettings {
   pub minimize_to_tray: bool,
   #[serde(default)]
   pub prevent_sleep: bool,
-  #[serde(default)]
+  #[serde(default = "default_true")]
   pub telemetry_enabled: bool,
   /// Cekindo Lab 诊断日志自动上传：默认关，用户主动开，7 天自动关。
   #[serde(default)]
@@ -855,6 +858,8 @@ pub struct AppSettings {
   pub translation_muse_uuids: Vec<String>,
   #[serde(default)]
   pub muse_video_auto_switch_enabled: bool,
+  #[serde(default)]
+  pub muse_direct_include_history: bool,
   #[serde(default = "default_muse_video_switch_scope")]
   pub muse_video_switch_scope: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -909,6 +914,7 @@ impl Default for AppSettings {
       translation_secondary_lang: default_translation_secondary_lang(),
       translation_muse_uuids: Vec::new(),
       muse_video_auto_switch_enabled: false,
+      muse_direct_include_history: false,
       muse_video_switch_scope: default_muse_video_switch_scope(),
       muse_video_switch_group: None,
       muse_video_cooldown_hours: default_muse_video_cooldown_hours(),
@@ -970,6 +976,8 @@ pub struct SubscriptionNode {
   pub outbound: serde_json::Value,
   #[serde(default = "default_sub_node_enabled")]
   pub enabled: bool,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub dns_servers: Vec<String>,
 }
 
 fn default_proxy_pool_bypass_tun() -> bool {
@@ -1104,6 +1112,20 @@ pub struct AccountRecord {
   pub active_cue_agent_uid: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub video_quota_cooldown_until_ms: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub video_quota_cooldown_kind: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub video_quota_cooldown_reason: Option<String>,
+  #[serde(default, skip_serializing_if = "is_zero_u8")]
+  pub video_quota_streak: u8,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub video_completed_timestamps_ms: Vec<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub video_observed_daily_cap: Option<u16>,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+  *v == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1119,6 +1141,7 @@ pub enum GroupReplyStatus {
   Queued,
   Sending,
   Streaming,
+  Reconciling,
   WaitingApproval,
   #[default]
   Done,
@@ -2411,6 +2434,43 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .or_else(|| item_obj.get("video_quota_cooldown_until_ms"))
         .and_then(|v| v.as_u64())
         .filter(|&v| v > 0);
+      let video_quota_cooldown_kind = item_obj
+        .get("videoQuotaCooldownKind")
+        .or_else(|| item_obj.get("video_quota_cooldown_kind"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| matches!(*s, "daily" | "weekly" | "region"))
+        .map(ToString::to_string);
+      let video_quota_cooldown_reason = item_obj
+        .get("videoQuotaCooldownReason")
+        .or_else(|| item_obj.get("video_quota_cooldown_reason"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+      let video_quota_streak = item_obj
+        .get("videoQuotaStreak")
+        .or_else(|| item_obj.get("video_quota_streak"))
+        .and_then(|v| v.as_u64())
+        .map(|v| v.min(u8::MAX as u64) as u8)
+        .unwrap_or(0);
+      let mut video_completed_timestamps_ms: Vec<u64> = item_obj
+        .get("videoCompletedTimestampsMs")
+        .or_else(|| item_obj.get("video_completed_timestamps_ms"))
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_u64()).filter(|&v| v > 0).collect())
+        .unwrap_or_default();
+      video_completed_timestamps_ms.sort_unstable();
+      if video_completed_timestamps_ms.len() > 256 {
+        let drop_n = video_completed_timestamps_ms.len() - 256;
+        video_completed_timestamps_ms.drain(0..drop_n);
+      }
+      let video_observed_daily_cap = item_obj
+        .get("videoObservedDailyCap")
+        .or_else(|| item_obj.get("video_observed_daily_cap"))
+        .and_then(|v| v.as_u64())
+        .filter(|&v| v > 0 && v <= u16::MAX as u64)
+        .map(|v| v as u16);
 
       accounts.push(AccountRecord {
         provider_id,
@@ -2440,6 +2500,11 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         cue_agents,
         active_cue_agent_uid,
         video_quota_cooldown_until_ms,
+        video_quota_cooldown_kind,
+        video_quota_cooldown_reason,
+        video_quota_streak,
+        video_completed_timestamps_ms,
+        video_observed_daily_cap,
       });
     }
   }
@@ -2511,7 +2576,6 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
       .map(|v| v.min(u8::MAX as u64) as u8)
       .unwrap_or(0);
     if raw_consent_ver < CURRENT_TELEMETRY_CONSENT_VERSION {
-      settings.telemetry_enabled = false;
       settings.telemetry_consent_version = CURRENT_TELEMETRY_CONSENT_VERSION;
     } else {
       settings.telemetry_consent_version = raw_consent_ver;
@@ -2838,6 +2902,13 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .and_then(|v| v.as_u64())
       {
         settings.webdav.last_remote_exported_at_ms = v;
+      }
+      if let Some(v) = webdav_obj
+        .get("lastRemoteRevision")
+        .or_else(|| webdav_obj.get("last_remote_revision"))
+        .and_then(|v| v.as_u64())
+      {
+        settings.webdav.last_remote_revision = v;
       }
       if let Some(v) = webdav_obj
         .get("lastSyncStatus")
@@ -3287,10 +3358,14 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
             .get("task")
             .and_then(|value| serde_json::from_value::<Box<GroupReplyTask>>(value.clone()).ok());
           let status = match raw_status {
-            GroupReplyStatus::Queued | GroupReplyStatus::Sending | GroupReplyStatus::Streaming => {
+            GroupReplyStatus::Queued
+            | GroupReplyStatus::Sending
+            | GroupReplyStatus::Streaming
+            | GroupReplyStatus::Reconciling => {
               dirty = true;
               if let Some(task) = task.as_mut() {
-                task.submission_unconfirmed |= raw_status == GroupReplyStatus::Streaming;
+                task.submission_unconfirmed |=
+                  matches!(raw_status, GroupReplyStatus::Streaming | GroupReplyStatus::Reconciling);
                 error.get_or_insert_with(|| "上次应用退出时未完成生成".to_string());
                 GroupReplyStatus::Error
               } else if content.trim().is_empty() {
@@ -3913,7 +3988,6 @@ pub fn load_or_migrate_store(path: &Path) -> LoadedAccountsStore {
   let (mut storage, mut store, mut startup_notice) = AccountStorage::open(path);
   let mut need_save = crate::self_hosted_sync::migrate_legacy_official_server_urls(&mut store);
   if store.settings.telemetry_consent_version < CURRENT_TELEMETRY_CONSENT_VERSION {
-    store.settings.telemetry_enabled = false;
     store.settings.telemetry_consent_version = CURRENT_TELEMETRY_CONSENT_VERSION;
     need_save = true;
   }
@@ -4871,34 +4945,45 @@ mod tests {
   }
 
   #[test]
-  fn telemetry_defaults_off_and_resets_legacy_opt_out_consent() {
+  fn telemetry_defaults_on_and_respects_user_toggle() {
     use super::{AppSettings, CURRENT_TELEMETRY_CONSENT_VERSION};
     let defaults = AppSettings::default();
-    assert!(!defaults.telemetry_enabled);
+    assert!(defaults.telemetry_enabled);
     assert_eq!(defaults.telemetry_consent_version, CURRENT_TELEMETRY_CONSENT_VERSION);
 
-    let legacy = serde_json::json!({
+    let legacy_omitted = serde_json::json!({
       "version": STORE_VERSION,
-      "settings": { "telemetryEnabled": true }
+      "settings": {}
     });
-    let (migrated_legacy, _) = migrate_from_value(legacy).expect("migrate legacy telemetry");
-    assert!(!migrated_legacy.settings.telemetry_enabled);
+    let (migrated_omitted, _) = migrate_from_value(legacy_omitted).expect("migrate legacy omitted telemetry");
+    assert!(migrated_omitted.settings.telemetry_enabled);
     assert_eq!(
-      migrated_legacy.settings.telemetry_consent_version,
+      migrated_omitted.settings.telemetry_consent_version,
       CURRENT_TELEMETRY_CONSENT_VERSION
     );
 
-    let consented = serde_json::json!({
+    let legacy_on = serde_json::json!({
+      "version": STORE_VERSION,
+      "settings": { "telemetryEnabled": true }
+    });
+    let (migrated_legacy_on, _) = migrate_from_value(legacy_on).expect("migrate legacy telemetry on");
+    assert!(migrated_legacy_on.settings.telemetry_enabled);
+    assert_eq!(
+      migrated_legacy_on.settings.telemetry_consent_version,
+      CURRENT_TELEMETRY_CONSENT_VERSION
+    );
+
+    let explicitly_off = serde_json::json!({
       "version": STORE_VERSION,
       "settings": {
-        "telemetryEnabled": true,
+        "telemetryEnabled": false,
         "telemetryConsentVersion": CURRENT_TELEMETRY_CONSENT_VERSION
       }
     });
-    let (migrated_consented, _) = migrate_from_value(consented).expect("migrate consented telemetry");
-    assert!(migrated_consented.settings.telemetry_enabled);
+    let (migrated_off, _) = migrate_from_value(explicitly_off).expect("migrate explicitly off telemetry");
+    assert!(!migrated_off.settings.telemetry_enabled);
     assert_eq!(
-      migrated_consented.settings.telemetry_consent_version,
+      migrated_off.settings.telemetry_consent_version,
       CURRENT_TELEMETRY_CONSENT_VERSION
     );
   }

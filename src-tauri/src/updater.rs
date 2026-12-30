@@ -8,14 +8,70 @@ use url::Url;
 
 const LATEST_MANIFEST_URL: &str =
   "https://github.com/ldjx7/multi-agent-account-manager/releases/latest/download/latest.json";
+const LATEST_COMMUNITY_MANIFEST_URL: &str =
+  "https://github.com/ldjx7/multi-agent-account-manager/releases/latest/download/latest-community.json";
 const GITHUB_LATEST_API_URL: &str =
   "https://api.github.com/repos/ldjx7/multi-agent-account-manager/releases/latest";
+const GITHUB_RELEASES_LIST_API_URL: &str =
+  "https://api.github.com/repos/ldjx7/multi-agent-account-manager/releases?per_page=20";
 const RELEASES_PAGE_URL: &str =
   "https://github.com/ldjx7/multi-agent-account-manager/releases";
 const RAW_SERVER_URL: &str = match option_env!("DIEHAO_SERVER_URL") {
   Some(v) => v,
   None => "",
 };
+const RAW_EDITION: &str = match option_env!("DIEHAO_EDITION") {
+  Some(v) => v,
+  None => "",
+};
+
+pub fn current_edition() -> &'static str {
+  let raw = RAW_EDITION.trim();
+  if raw.eq_ignore_ascii_case("community") {
+    "community"
+  } else if raw.eq_ignore_ascii_case("official") {
+    "official"
+  } else if cfg!(has_local_extensions) || !RAW_SERVER_URL.trim().is_empty() {
+    "official"
+  } else {
+    "community"
+  }
+}
+
+fn is_community_edition() -> bool {
+  current_edition() == "community"
+}
+
+fn is_community_asset_name(name: &str) -> bool {
+  name.to_ascii_lowercase().contains("community")
+}
+
+fn is_community_url_or_filename(url: &str, filename: Option<&str>) -> bool {
+  if filename.is_some_and(is_community_asset_name) {
+    return true;
+  }
+  if let Ok(parsed) = Url::parse(url.trim()) {
+    let path_lower = parsed.path().to_ascii_lowercase();
+    if path_lower.contains("-community/") {
+      return true;
+    }
+    if let Some(last) = path_lower.rsplit('/').next() {
+      if last.contains("community") {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+fn is_asset_allowed_for_edition(edition: &str, url: &str, filename: Option<&str>) -> bool {
+  let is_comm = is_community_url_or_filename(url, filename);
+  if edition == "community" {
+    is_comm
+  } else {
+    !is_comm
+  }
+}
 
 fn is_allowed_http_loopback(url: &Url) -> bool {
   url.scheme() == "http"
@@ -80,6 +136,7 @@ impl Drop for UpdateLockGuard {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCheckResult {
+  pub edition: String,
   pub current_version: String,
   pub latest_version: String,
   pub has_update: bool,
@@ -134,6 +191,8 @@ pub struct UpdateProgressEvent {
 struct LatestManifest {
   version: String,
   #[serde(default)]
+  edition: Option<String>,
+  #[serde(default)]
   notes: String,
   #[serde(default)]
   pub_date: Option<String>,
@@ -164,6 +223,8 @@ struct LatestPlatformAsset {
 struct GithubRelease {
   tag_name: String,
   #[serde(default)]
+  draft: bool,
+  #[serde(default)]
   body: Option<String>,
   #[serde(default)]
   published_at: Option<String>,
@@ -183,7 +244,15 @@ struct GithubAsset {
 }
 
 fn clean_version(raw: &str) -> &str {
-  raw.trim().trim_start_matches(['v', 'V'])
+  let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+  const SUFFIX: &str = "-community";
+  if trimmed.len() >= SUFFIX.len()
+    && trimmed[trimmed.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
+  {
+    &trimmed[..trimmed.len() - SUFFIX.len()]
+  } else {
+    trimmed
+  }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -278,46 +347,35 @@ fn default_filename_for_platform(version: &str, url: &str) -> String {
   match crate::platform::current_platform_name() {
     "macos" => format!("account-manager-{ver}-macos.app.tar.gz"),
     "windows" => format!("account-manager-{ver}-windows-setup.exe"),
+    "linux" => {
+      if is_community_edition() {
+        format!("community-{ver}-linux-x64.AppImage")
+      } else {
+        format!("account-manager-{ver}-linux-x64.AppImage")
+      }
+    }
     "android" => format!("account-manager-{ver}-android.apk"),
     "ios" => "account-manager-ios-unsigned.ipa".to_string(),
     _ => format!("account-manager-{ver}.bin"),
   }
 }
 
-fn select_github_asset<'a>(assets: &'a [GithubAsset], platform: &str) -> Option<&'a GithubAsset> {
+fn select_github_asset<'a>(
+  assets: &'a [GithubAsset],
+  platform: &str,
+  want_community: bool,
+) -> Option<&'a GithubAsset> {
+  let filtered = |pred: &dyn Fn(&str) -> bool| {
+    assets
+      .iter()
+      .find(|a| is_community_asset_name(&a.name) == want_community && pred(&a.name.to_ascii_lowercase()))
+  };
   match platform {
-    "macos" => assets
-      .iter()
-      .find(|a| a.name.to_ascii_lowercase().ends_with(".app.tar.gz"))
-      .or_else(|| {
-        assets
-          .iter()
-          .find(|a| a.name.to_ascii_lowercase().ends_with(".dmg"))
-      }),
-    "windows" => assets
-      .iter()
-      .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
-      .or_else(|| {
-        assets
-          .iter()
-          .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-      }),
-    "android" => assets
-      .iter()
-      .find(|a| a.name.to_ascii_lowercase().ends_with("-release.apk"))
-      .or_else(|| {
-        assets
-          .iter()
-          .find(|a| a.name.to_ascii_lowercase().ends_with(".apk"))
-      }),
-    "ios" => assets
-      .iter()
-      .find(|a| a.name.to_ascii_lowercase().ends_with("-ios-unsigned.ipa"))
-      .or_else(|| {
-        assets
-          .iter()
-          .find(|a| a.name.to_ascii_lowercase().ends_with(".ipa"))
-      }),
+    "macos" => filtered(&|n| n.ends_with(".app.tar.gz")).or_else(|| filtered(&|n| n.ends_with(".dmg"))),
+    "windows" => filtered(&|n| n.ends_with("-setup.exe")).or_else(|| filtered(&|n| n.ends_with(".exe"))),
+    "linux" => filtered(&|n| n.ends_with(".appimage")).or_else(|| filtered(&|n| n.ends_with(".deb"))),
+    "android" => filtered(&|n| n.ends_with("-release.apk")).or_else(|| filtered(&|n| n.ends_with(".apk"))),
+    "ios" => filtered(&|n| n.ends_with("-ios-unsigned.ipa")).or_else(|| filtered(&|n| n.ends_with(".ipa"))),
     _ => None,
   }
 }
@@ -514,13 +572,24 @@ fn manifest_to_update_result(
   platform_key: &str,
   manifest: LatestManifest,
 ) -> Option<UpdateCheckResult> {
+  let edition = current_edition();
+  if let Some(ref m_edition) = manifest.edition {
+    let trimmed = m_edition.trim();
+    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(edition) {
+      return None;
+    }
+  }
   let latest_version = clean_version(&manifest.version).to_string();
   if latest_version.is_empty() {
     return None;
   }
-  let asset = manifest.platforms.get(platform_key);
+  let asset = manifest
+    .platforms
+    .get(platform_key)
+    .filter(|a| is_asset_allowed_for_edition(edition, &a.url, a.filename.as_deref()));
   let has_update = is_newer_version(current_version, &latest_version);
   Some(UpdateCheckResult {
+    edition: edition.to_string(),
     current_version: current_version.to_string(),
     latest_version,
     has_update,
@@ -555,9 +624,137 @@ fn manifest_to_update_result(
 }
 
 pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, String> {
+  let edition = current_edition();
+  let want_community = edition == "community";
   let current_version = app.package_info().version.to_string();
   let platform_key = crate::platform::current_platform_name();
   let user_agent = format!("multi-agent-account-manager/{current_version}");
+
+  if want_community {
+    if let Ok((200..=299, body)) =
+      fetch_text_with_status(app, LATEST_COMMUNITY_MANIFEST_URL, &user_agent, Some("application/json")).await
+    {
+      if let Ok(manifest) = serde_json::from_value::<LatestManifest>(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null),
+      ) {
+        if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest) {
+          return Ok(enrich_update_result(app, &user_agent, res).await);
+        }
+      }
+    }
+
+    let (status, body) = fetch_text_with_status(
+      app,
+      GITHUB_RELEASES_LIST_API_URL,
+      &user_agent,
+      Some("application/vnd.github+json"),
+    )
+    .await?;
+
+    if status == 404 {
+      let res = UpdateCheckResult {
+        edition: edition.to_string(),
+        current_version: current_version.clone(),
+        latest_version: current_version,
+        has_update: false,
+        release_notes: "当前仓库尚未发布任何 GitHub Release 版本。".to_string(),
+        pub_date: None,
+        download_url: None,
+        sha256: None,
+        filename: None,
+        size: None,
+        release_page_url: RELEASES_PAGE_URL.to_string(),
+        min_supported_version: None,
+        min_version_enforce_at_ms: None,
+        min_version_notice: None,
+        force_update_required: false,
+        grace_update_required: false,
+        hot_update_available: false,
+        hot_update_version: None,
+        hot_update_notes: None,
+        hot_update_changed_files: 0,
+        hot_update_total_files: 0,
+        hot_update_changed_bytes: 0,
+        active_hot_version: None,
+      };
+      return Ok(enrich_update_result(app, &user_agent, res).await);
+    }
+
+    if !(200..=299).contains(&status) {
+      return Err(format!("检查更新失败（GitHub API HTTP {status}）"));
+    }
+
+    let releases: Vec<GithubRelease> =
+      serde_json::from_str(&body).map_err(|e| format!("解析更新信息失败: {e}"))?;
+    let Some(release) = releases.into_iter().find(|r| {
+      !r.draft
+        && (r.tag_name.to_ascii_lowercase().ends_with("-community")
+          || select_github_asset(&r.assets, platform_key, true).is_some())
+    }) else {
+      let res = UpdateCheckResult {
+        edition: edition.to_string(),
+        current_version: current_version.clone(),
+        latest_version: current_version,
+        has_update: false,
+        release_notes: "当前仓库尚未发布社区版 Release。".to_string(),
+        pub_date: None,
+        download_url: None,
+        sha256: None,
+        filename: None,
+        size: None,
+        release_page_url: RELEASES_PAGE_URL.to_string(),
+        min_supported_version: None,
+        min_version_enforce_at_ms: None,
+        min_version_notice: None,
+        force_update_required: false,
+        grace_update_required: false,
+        hot_update_available: false,
+        hot_update_version: None,
+        hot_update_notes: None,
+        hot_update_changed_files: 0,
+        hot_update_total_files: 0,
+        hot_update_changed_bytes: 0,
+        active_hot_version: None,
+      };
+      return Ok(enrich_update_result(app, &user_agent, res).await);
+    };
+
+    let latest_version = clean_version(&release.tag_name).to_string();
+    let has_update = is_newer_version(&current_version, &latest_version);
+    let asset = select_github_asset(&release.assets, platform_key, true);
+    let res = UpdateCheckResult {
+      edition: edition.to_string(),
+      current_version: current_version.clone(),
+      latest_version: if latest_version.is_empty() {
+        current_version
+      } else {
+        latest_version
+      },
+      has_update,
+      release_notes: release.body.unwrap_or_default(),
+      pub_date: release.published_at,
+      download_url: asset.map(|a| a.browser_download_url.clone()),
+      sha256: asset.and_then(|a| extract_sha256_digest(a.digest.as_deref())),
+      filename: asset.map(|a| a.name.clone()),
+      size: asset.map(|a| a.size),
+      release_page_url: release
+        .html_url
+        .unwrap_or_else(|| RELEASES_PAGE_URL.to_string()),
+      min_supported_version: None,
+      min_version_enforce_at_ms: None,
+      min_version_notice: None,
+      force_update_required: false,
+      grace_update_required: false,
+      hot_update_available: false,
+      hot_update_version: None,
+      hot_update_notes: None,
+      hot_update_changed_files: 0,
+      hot_update_total_files: 0,
+      hot_update_changed_bytes: 0,
+      active_hot_version: None,
+    };
+    return Ok(enrich_update_result(app, &user_agent, res).await);
+  }
 
   if let Some(srv_url) = server_releases_url() {
     if let Ok((200..=299, body)) =
@@ -597,6 +794,7 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
 
   if status == 404 {
     let res = UpdateCheckResult {
+      edition: edition.to_string(),
       current_version: current_version.clone(),
       latest_version: current_version,
       has_update: false,
@@ -631,9 +829,10 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
     serde_json::from_str(&body).map_err(|e| format!("解析更新信息失败: {e}"))?;
   let latest_version = clean_version(&release.tag_name).to_string();
   let has_update = is_newer_version(&current_version, &latest_version);
-  let asset = select_github_asset(&release.assets, platform_key);
+  let asset = select_github_asset(&release.assets, platform_key, false);
 
   let res = UpdateCheckResult {
+    edition: edition.to_string(),
     current_version: current_version.clone(),
     latest_version: if latest_version.is_empty() {
       current_version
@@ -850,7 +1049,7 @@ fn find_current_app_bundle() -> Option<std::path::PathBuf> {
   None
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn has_write_permission(dir: &std::path::Path) -> bool {
   let probe = dir.join(format!(".maam-write-probe-{}", std::process::id()));
   match std::fs::OpenOptions::new()
@@ -1079,11 +1278,124 @@ async fn install_windows_update(
   })
 }
 
+#[cfg(target_os = "linux")]
+async fn install_linux_update(
+  app: &AppHandle,
+  dest_path: &std::path::Path,
+  downloaded: u64,
+) -> Result<InstallUpdateOutcome, String> {
+  use std::os::unix::fs::PermissionsExt;
+
+  let lower_name = dest_path
+    .file_name()
+    .and_then(|n| n.to_str())
+    .unwrap_or("")
+    .to_ascii_lowercase();
+
+  if lower_name.ends_with(".appimage") {
+    let meta = std::fs::metadata(dest_path)
+      .map_err(|e| format!("读取 AppImage 元数据失败: {e}"))?;
+    let mut perms = meta.permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(dest_path, perms)
+      .map_err(|e| format!("设置 AppImage 可执行权限失败: {e}"))?;
+
+    if let Some(current_appimage) = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from) {
+      if let Some(parent) = current_appimage.parent() {
+        if current_appimage.is_file() && has_write_permission(parent) {
+          let swap_script = r#"pid="$1"
+src="$2"
+dst="$3"
+i=0
+while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+backup="${dst}.maam-backup.$$"
+rm -f "$backup" 2>/dev/null || true
+if [ -e "$dst" ]; then
+  mv "$dst" "$backup" || exit 1
+fi
+if mv "$src" "$dst"; then
+  chmod 755 "$dst" 2>/dev/null || true
+  rm -f "$backup" 2>/dev/null || true
+  nohup "$dst" >/dev/null 2>&1 &
+else
+  if [ -e "$backup" ] && [ ! -e "$dst" ]; then
+    mv "$backup" "$dst" 2>/dev/null || true
+  fi
+  exit 1
+fi"#;
+          std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(swap_script)
+            .arg("_")
+            .arg(std::process::id().to_string())
+            .arg(dest_path)
+            .arg(&current_appimage)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("启动 AppImage 覆盖更新进程失败: {e}"))?;
+
+          let msg = "更新已就绪，正在重启应用...";
+          emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
+          let app_clone = app.clone();
+          tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            app_clone.exit(0);
+          });
+          return Ok(InstallUpdateOutcome {
+            status: "restarting".to_string(),
+            message: msg.to_string(),
+          });
+        }
+      }
+    }
+
+    if let Some(dir) = dest_path.parent() {
+      let _ = open::that_detached(dir);
+    }
+    let msg = "已下载新版 AppImage（已添加可执行权限），请手动替换或双击运行";
+    emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
+    return Ok(InstallUpdateOutcome {
+      status: "installer_launched".to_string(),
+      message: msg.to_string(),
+    });
+  }
+
+  if lower_name.ends_with(".deb") {
+    open::that_detached(dest_path).map_err(|e| format!("打开 DEB 安装包失败: {e}"))?;
+    let msg = "已下载新版 DEB 安装包，请在系统软件安装器中完成覆盖安装";
+    emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
+    return Ok(InstallUpdateOutcome {
+      status: "installer_launched".to_string(),
+      message: msg.to_string(),
+    });
+  }
+
+  open::that_detached(dest_path).map_err(|e| format!("打开更新文件失败: {e}"))?;
+  let msg = "已下载更新包并打开文件";
+  emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
+  Ok(InstallUpdateOutcome {
+    status: "installer_launched".to_string(),
+    message: msg.to_string(),
+  })
+}
+
 pub async fn download_and_install_update(
   app: &AppHandle,
   req: InstallUpdateRequest,
 ) -> Result<InstallUpdateOutcome, String> {
   let validated_url = validate_download_url(&req.download_url)?;
+  if !is_asset_allowed_for_edition(current_edition(), validated_url.as_str(), req.filename.as_deref()) {
+    return Err(if is_community_edition() {
+      "更新包版本不匹配：当前为社区版，已阻止安装非社区版安装包".to_string()
+    } else {
+      "更新包版本不匹配：当前为官方版，已阻止安装社区版安装包，请前往发布页下载官方版".to_string()
+    });
+  }
   let _guard = UpdateLockGuard::try_acquire()?;
   let current_version = app.package_info().version.to_string();
   let user_agent = format!("multi-agent-account-manager/{current_version}");
@@ -1157,7 +1469,18 @@ pub async fn download_and_install_update(
       }
     }
 
-    #[cfg(all(not(target_os = "macos"), not(windows)))]
+    #[cfg(target_os = "linux")]
+    {
+      match install_linux_update(app, &dest_path, downloaded).await {
+        Ok(outcome) => Ok(outcome),
+        Err(err) => {
+          emit_progress(app, "error", downloaded, Some(downloaded), None, &err);
+          Err(err)
+        }
+      }
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(windows), not(target_os = "linux")))]
     {
       open::that_detached(&dest_path).map_err(|e| format!("打开更新文件失败: {e}"))?;
       let msg = "已下载更新包并打开文件";
@@ -1801,5 +2124,118 @@ mod tests {
     let flat: serde_json::Value = serde_json::from_str(raw).expect("flat json");
     let parsed_flat = parse_remote_thanks_config(flat).expect("parse flat thanks");
     assert_eq!(parsed_flat.wechat.len(), 1);
+  }
+
+  #[test]
+  fn select_github_asset_isolates_official_and_community() {
+    let make = |name: &str| GithubAsset {
+      name: name.to_string(),
+      browser_download_url: format!("https://github.com/ldjx7/multi-agent-account-manager/releases/download/v0.9.16/{name}"),
+      size: 100,
+      digest: None,
+    };
+    let assets = vec![
+      make("account-manager-community-android-universal-release.apk"),
+      make("account-manager-community-macos-universal.app.tar.gz"),
+      make("account-manager-community-macos-universal.dmg"),
+      make("account-manager-community-windows-x64-setup.exe"),
+      make("community-linux-x64.AppImage"),
+      make("community-linux-x64.deb"),
+      make("account-manager-android-universal-release.apk"),
+      make("account-manager-macos-universal.app.tar.gz"),
+      make("account-manager-macos-universal.dmg"),
+      make("account-manager-windows-x64-setup.exe"),
+      make("account-manager-linux-x64.AppImage"),
+      make("account-manager-linux-x64.deb"),
+    ];
+    assert_eq!(
+      select_github_asset(&assets, "linux", false).map(|a| a.name.as_str()),
+      Some("account-manager-linux-x64.AppImage")
+    );
+    assert_eq!(
+      select_github_asset(&assets, "linux", true).map(|a| a.name.as_str()),
+      Some("community-linux-x64.AppImage")
+    );
+    assert_eq!(
+      select_github_asset(&assets, "windows", false).map(|a| a.name.as_str()),
+      Some("account-manager-windows-x64-setup.exe")
+    );
+    assert_eq!(
+      select_github_asset(&assets, "windows", true).map(|a| a.name.as_str()),
+      Some("account-manager-community-windows-x64-setup.exe")
+    );
+    assert_eq!(
+      select_github_asset(&assets, "macos", false).map(|a| a.name.as_str()),
+      Some("account-manager-macos-universal.app.tar.gz")
+    );
+    assert_eq!(
+      select_github_asset(&assets, "macos", true).map(|a| a.name.as_str()),
+      Some("account-manager-community-macos-universal.app.tar.gz")
+    );
+    assert_eq!(
+      select_github_asset(&assets, "android", false).map(|a| a.name.as_str()),
+      Some("account-manager-android-universal-release.apk")
+    );
+    assert_eq!(
+      select_github_asset(&assets, "android", true).map(|a| a.name.as_str()),
+      Some("account-manager-community-android-universal-release.apk")
+    );
+  }
+
+  #[test]
+  fn edition_asset_guard_blocks_cross_edition_urls() {
+    assert!(!is_asset_allowed_for_edition(
+      "official",
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v0.9.15/account-manager-community-windows-x64-setup.exe",
+      None
+    ));
+    assert!(!is_asset_allowed_for_edition(
+      "official",
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v0.9.16-community/community-windows-x64-setup.exe",
+      Some("community-windows-x64-setup.exe")
+    ));
+    assert!(is_asset_allowed_for_edition(
+      "official",
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v0.9.16/account-manager-windows-x64-setup.exe",
+      Some("account-manager-windows-x64-setup.exe")
+    ));
+    assert!(!is_asset_allowed_for_edition(
+      "community",
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v0.9.16/account-manager-windows-x64-setup.exe",
+      Some("account-manager-windows-x64-setup.exe")
+    ));
+    assert!(is_asset_allowed_for_edition(
+      "community",
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v0.9.16-community/community-windows-x64-setup.exe",
+      Some("community-windows-x64-setup.exe")
+    ));
+    assert!(!is_asset_allowed_for_edition(
+      "official",
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v0.9.16-community/community-linux-x64.AppImage",
+      Some("community-linux-x64.AppImage")
+    ));
+    assert!(is_asset_allowed_for_edition(
+      "official",
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v0.9.16/account-manager-linux-x64.AppImage",
+      Some("account-manager-linux-x64.AppImage")
+    ));
+    assert!(!is_asset_allowed_for_edition(
+      "community",
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v0.9.16/account-manager-linux-x64.AppImage",
+      Some("account-manager-linux-x64.AppImage")
+    ));
+    assert!(is_asset_allowed_for_edition(
+      "community",
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v0.9.16-community/community-linux-x64.AppImage",
+      Some("community-linux-x64.AppImage")
+    ));
+  }
+
+  #[test]
+  fn clean_version_strips_community_tag_suffix() {
+    assert_eq!(clean_version("v0.9.16-community"), "0.9.16");
+    assert_eq!(clean_version("V0.9.16-COMMUNITY"), "0.9.16");
+    assert!(is_newer_version("0.9.15", "v0.9.16-community"));
+    assert!(!is_newer_version("0.9.16", "v0.9.16-community"));
   }
 }

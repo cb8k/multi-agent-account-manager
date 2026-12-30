@@ -311,9 +311,13 @@ pub(super) const WEBVIEW_AUTO_APPROVE_WATCHER_JS: &str = r#"      if (!window.__
         window.__maamAutoApproveWatcher = true;
         const DANGER_RE = /注销(?:账号|账户)|退出登录|退出账户|确认退出|删除账号|删除账户|停用账号|永久封禁|确认支付|确认付款|立即购买|确认订阅|充值|转账|更改邮箱|delete\s+(?:my\s+)?account|logout|log\s+out|sign\s+out|payment\s+checkout|purchase\s+now|transfer\s+money|deactivate\s+account|reset\s+account/i;
         window.__maamIsDangerText = (s) => DANGER_RE.test(String(s || ''));
-        const PROMPT_RE = /授权|审批|权限|批准|需要审核|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|是否(?:允许|批准|授权|同意)|要允许|你的助手想要|助手想要|仅允许当前|永久允许|始终允许|总是允许|想(?:要|使用|访问|运行|执行|打开|上传|下载|读取|写入|查看|获取|调用|连接|发送)|允许.{0,28}(?:此操作|此次|使用|运行|执行|访问|操作|工具|命令|浏览|上传|下载|读取|写入|修改|打开|连接|发送|调用|查看|获取)|approve|approval|authorize|permission|needs\s+review|wants to|would like to|asks? to|needs approval|allow\s+.{0,32}\bto\b|allow\s+.{0,24}(?:this|use|run|execute|access|tool|command|browser|upload|download|read|write|open|connect|send)/i;
+        const COOKIE_BANNER_RE = /cookie|privacy\s+policy|隐私政策|隐私声明|使用\s*cookie|accept\s+all\s+cookies|manage\s+cookies|newsletter|订阅通知/i;
+        const PROMPT_RE = /授权|审批|权限|批准|需要审核|请求允许|请求执行|需要你的允许|需要您的允许|是否(?:允许|批准|授权|同意)|要允许|你的助手想要|助手想要|仅允许当前|永久允许|始终允许|总是允许|允许.{0,28}(?:此操作|此次|使用|运行|执行|访问|操作|工具|命令|浏览|上传|下载|读取|写入|修改|打开|连接|发送|调用|查看|获取)|approve|approval|authorize|permission|needs\s+review|needs approval|allow\s+.{0,32}\bto\b|allow\s+.{0,24}(?:this|use|run|execute|access|tool|command|browser|upload|download|read|write|open|connect|send)/i;
         const AUTH_PAGE_HOST_RE = /(?:^|\.)(?:auth\.meta\.com|facebook\.com|instagram\.com|accounts\.google\.com|appleid\.apple\.com|idmsa\.apple\.com|login\.microsoftonline\.com)$/i;
         const AUTH_PAGE_PATH_RE = /\/(?:login|signin|sign-in|oauth|checkpoint|two_factor|two-factor|2fa|authenticator|verify|sso)\b/i;
+        const isMuseHost = (h) => h === 'muse.ai' || h.endsWith('.muse.ai') || h === 'museai.com' || h.endsWith('.museai.com');
+        const MUSE_REVIEW_BTN_RE = /^(?:审核|去审核|立即审核|查看审核|review(?:\s+now)?)$/i;
+        const MUSE_REVIEW_BANNER_RE = /(?:(?:一|1|\d+)\s*(?:项|个)?任务需要审核|任务需要审核|需要(?:你|您)?审核|(?:a|one|\d+)\s+tasks?\s+needs?\s+review|tasks?\s+needs?\s+review|needs?\s+(?:your\s+)?review)/i;
         const EMPTY_PANEL_RE = /暂无(?:批准|审批)记录|没有(?:待处理|新的)?(?:批准|审批)|no\s+approvals?|approval\s+history/i;
         const SHORT_AMBIGUOUS_BTN_RE = /^(?:批准|信任|同意|确认|approve|trust|accept|confirm)$/i;
         const ALWAYS_APPROVE_BTN_RE = /^(?:永久(?:允许|批准|同意|授权|信任)|始终(?:允许|批准|同意|授权)|总是(?:允许|批准|同意|授权)|一律(?:允许|批准|同意)|一直(?:允许|批准)|以后(?:都|均)(?:允许|批准)|全部(?:允许|批准|同意)|不再询问|记住此选择|always\s+(?:allow|approve|accept|permit|grant)|(?:allow|approve|accept|permit|grant)\s+(?:always|forever|permanently|all)|permanently\s+(?:allow|approve)|trust\s+always|remember\s+this(?:\s+choice)?)$/i;
@@ -321,7 +325,7 @@ pub(super) const WEBVIEW_AUTO_APPROVE_WATCHER_JS: &str = r#"      if (!window.__
         const SINGLE_APPROVE_BTN_RE = /^(?:仅?(?:允许|批准)(?:当前|本次|这一次|这次|此次|一次)|(?:允许|批准)(?:当前|本次|一次)?|本次(?:允许|批准)|同意(?:并继续)?|确认(?:授权|允许|继续)|继续执行|allow(?:\s+(?:once|this\s+time|current|this\s+\w+|access|upload|download|run|execute|use))?|approve(?:\s+(?:once|this\s+\w+))?|authorize|grant)$/i;
         const APPROVE_BTN_RE = /^(?:(?:仅?允许|仅?本次允许|永久允许|始终允许|总是允许|一律允许|一直允许|以后都允许|以后均允许|全部允许|本轮允许|本次会话允许|允许当前|允许一次|仅允许当前|永久批准|始终批准|总是批准|以后都批准|永久信任|始终信任|批准|信任)[^，。！？]{0,24}|同意(?:并继续)?|确认(?:授权|允许|继续)|继续执行|不再询问|记住此选择|(?:(?:always|permanently)\s+)?(?:allow|approve|authorize|grant|permit|accept|trust|remember)(?:\s+[\w\s'.:()/,-]{1,42})?)$/i;
         const REJECT_BTN_RE = /^(?:(?:拒绝|不允许|不批准|永不允许|永久拒绝|始终拒绝)[^，。！？]{0,12}|取消|暂不|以后再说|(?:deny|decline|reject|don't allow|do not allow|refuse)(?:\s+[\w\s'-]{1,20})?|cancel|block|never|not now)$/i;
-        const MODAL_BOX_SEL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="approve" i], [class*="authorize" i], [class*="consent" i], [data-testid*="approv" i], [data-testid*="permiss" i]';
+        const MODAL_BOX_SEL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="approve" i], [class*="authorize" i], [data-testid*="approv" i], [data-testid*="permiss" i]';
         const clickedAt = new WeakMap();
         const clickCounts = new WeakMap();
         const getBtnQuickLabel = (b) => ((b.textContent || b.getAttribute('aria-label') || b.getAttribute('title') || '') + '').replace(/\s+/g, ' ').trim();
@@ -347,7 +351,7 @@ pub(super) const WEBVIEW_AUTO_APPROVE_WATCHER_JS: &str = r#"      if (!window.__
           const role = (b.getAttribute('role') || '').toLowerCase();
           if (role === 'tab' || role === 'switch' || role === 'menuitem' || role === 'menuitemcheckbox' || role === 'menuitemradio') return false;
           if (b.hasAttribute('aria-pressed') || b.hasAttribute('aria-selected')) return false;
-          if (b.closest && b.closest('nav, aside, header, [role="tablist"], [data-hatch-status-panel-card]')) return false;
+          if (b.closest && b.closest('nav, aside, header, [role="tablist"], [data-hatch-status-panel-card], [class*="markdown" i], pre, code')) return false;
           if (b.closest && (b.closest('[data-dh-pill]') || b.closest('[data-dh-desktop-card]'))) return false;
           return isElVisible(b);
         };
@@ -395,14 +399,7 @@ pub(super) const WEBVIEW_AUTO_APPROVE_WATCHER_JS: &str = r#"      if (!window.__
           try {
             const host = (location && location.hostname ? location.hostname : '').toLowerCase();
             const path = (location && location.pathname ? location.pathname : '').toLowerCase();
-            if (
-              host === 'muse.ai' ||
-              host.endsWith('.muse.ai') ||
-              host === 'museai.com' ||
-              host.endsWith('.museai.com')
-            ) {
-              return targets;
-            }
+            const onMuse = isMuseHost(host);
             if (AUTH_PAGE_HOST_RE.test(host) || AUTH_PAGE_PATH_RE.test(path)) {
               return targets;
             }
@@ -441,7 +438,7 @@ pub(super) const WEBVIEW_AUTO_APPROVE_WATCHER_JS: &str = r#"      if (!window.__
                 try { isModal = typeof cur.matches === 'function' && cur.matches(MODAL_BOX_SEL); } catch (_) {}
                 const txt = (cur.textContent || '').trim();
                 if (txt.length > 6000) break;
-                if (txt.length >= 4 && !DANGER_RE.test(txt) && !EMPTY_PANEL_RE.test(txt)) {
+                if (txt.length >= 4 && !DANGER_RE.test(txt) && !EMPTY_PANEL_RE.test(txt) && !COOKIE_BANNER_RE.test(txt)) {
                   const boxBtns = collectButtons(cur).filter((x) => {
                     const q = getBtnQuickLabel(x);
                     return q && isActionableBtn(x);
@@ -454,9 +451,11 @@ pub(super) const WEBVIEW_AUTO_APPROVE_WATCHER_JS: &str = r#"      if (!window.__
                     });
                     const allShortAmbiguous = approveBtns.length > 0 && approveBtns.every((x) => SHORT_AMBIGUOUS_BTN_RE.test(getBtnLabel(x)));
                     const promptMatched = PROMPT_RE.test(txt);
-                    const contextOk = allShortAmbiguous
-                      ? (hasReject || (isModal && promptMatched))
-                      : (hasReject || (isModal && promptMatched) || (promptMatched && txt.length < 1800));
+                    const contextOk = onMuse
+                      ? (hasReject && promptMatched && txt.length < 1400 && boxBtns.length <= 10 && (isModal || !allShortAmbiguous))
+                      : (isModal
+                        ? (allShortAmbiguous ? (hasReject && promptMatched) : (hasReject || promptMatched))
+                        : (hasReject && promptMatched && txt.length < 1800));
                     if (approveBtns.length > 0 && contextOk) {
                       const cand = { box: cur, approveBtns, text: txt };
                       if (isModal) {
@@ -491,6 +490,76 @@ pub(super) const WEBVIEW_AUTO_APPROVE_WATCHER_JS: &str = r#"      if (!window.__
             btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
           } catch (_) {}
           btn.click();
+        };
+        const findMuseReviewBanner = () => {
+          try {
+            const host = (location && location.hostname ? location.hostname : '').toLowerCase();
+            const path = (location && location.pathname ? location.pathname : '').toLowerCase();
+            if (!isMuseHost(host) || AUTH_PAGE_HOST_RE.test(host) || AUTH_PAGE_PATH_RE.test(path)) {
+              return null;
+            }
+            const els = Array.from(document.querySelectorAll('button, [role="button"], a'));
+            for (const el of els) {
+              if (!isActionableBtn(el)) continue;
+              const lbl = getBtnLabel(el);
+              if (!lbl || !MUSE_REVIEW_BTN_RE.test(lbl) || DANGER_RE.test(lbl)) continue;
+              let cur = el.parentElement;
+              for (let step = 0; step < 6 && cur && cur !== document.body && cur !== document.documentElement; step++) {
+                if (cur.tagName === 'NAV' || cur.tagName === 'ASIDE' || cur.tagName === 'HEADER') break;
+                const txt = (cur.textContent || '').replace(/\s+/g, ' ').trim();
+                if (txt.length > 260) break;
+                if (
+                  txt.length >= 4 &&
+                  MUSE_REVIEW_BANNER_RE.test(txt) &&
+                  !DANGER_RE.test(txt) &&
+                  !EMPTY_PANEL_RE.test(txt) &&
+                  !COOKIE_BANNER_RE.test(txt)
+                ) {
+                  const actionCount = Array.from(
+                    cur.querySelectorAll('button, [role="button"], a')
+                  ).filter((x) => isActionableBtn(x) && getBtnQuickLabel(x)).length;
+                  if (actionCount <= 6) {
+                    return { box: cur, button: el, text: txt };
+                  }
+                }
+                cur = cur.parentElement;
+              }
+            }
+          } catch (_) {}
+          return null;
+        };
+        let museReviewFirstSeenMs = 0;
+        let museReviewLastClickMs = 0;
+        let museReviewClickAttempts = 0;
+        window.__maamMuseReviewBannerInfo = () => {
+          const b = findMuseReviewBanner();
+          if (!b) {
+            museReviewFirstSeenMs = 0;
+            museReviewClickAttempts = 0;
+            return null;
+          }
+          const now = Date.now();
+          if (!museReviewFirstSeenMs) museReviewFirstSeenMs = now;
+          return {
+            present: true,
+            text: b.text.slice(0, 140),
+            ageMs: now - museReviewFirstSeenMs,
+            attempts: museReviewClickAttempts,
+          };
+        };
+        window.__maamClickMuseReviewBannerIfSafe = () => {
+          if (window.__maamAutoApprove !== true) return false;
+          const b = findMuseReviewBanner();
+          if (!b) return false;
+          const now = Date.now();
+          if (museReviewClickAttempts >= 2 || (now - museReviewLastClickMs) < 15000) {
+            return false;
+          }
+          museReviewLastClickMs = now;
+          museReviewClickAttempts += 1;
+          lastAutoApproveClickMs = now;
+          dispatchApproveClick(b.button);
+          return true;
         };
         window.__maamFindAuthPrompt = () => {
           const targets = findApprovalTargets();
@@ -3054,8 +3123,12 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
       }
     }
     const displayName = (window.__maamApiName || window.__maamNextFName || '').trim();
-    const videoLimitHit = (location.hostname || '').endsWith('muse.ai') &&
-      /你已达到每周视频生成数量上限|立即升级即可创建更多视频|reached your weekly video generation limit|weekly video generation limit/i.test(getBodyText());
+    let videoLimitReason = '';
+    if ((location.hostname || '').endsWith('muse.ai')) {
+      const m = getBodyText().match(/你已达到每周视频生成数量上限[^。\n]{0,80}|立即升级即可创建更多视频[^。\n]{0,80}|(?:过去|最近|近|滚动)\s*(?:7\s*天|24\s*小时)[^。\n]{0,40}视频[^。\n]{0,30}(?:上限|耗尽|用完|用尽|已满|不足)|当前地区不支持视频生成[^。\n]{0,60}|所在地区不支持视频生成[^。\n]{0,60}|(?:weekly|daily)\s+video\s+generation\s+limit[^.\n]{0,80}|video\s+generation\s+is\s+not\s+available\s+in\s+your\s+(?:country|region)[^.\n]{0,80}/i);
+      if (m) videoLimitReason = m[0].trim();
+    }
+    const videoLimitHit = Boolean(videoLimitReason);
     return JSON.stringify({
       auth: true,
       loggedOut: false,
@@ -3069,10 +3142,11 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
       quotaPct: quota.pct,
       quotaDetail: quota.detail || null,
       pendingHotkey,
-      videoLimitHit
+      videoLimitHit,
+      videoLimitReason
     });
   } catch (_) {
-    return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', typed: '', email: '', displayName: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey: null });
+    return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', typed: '', email: '', displayName: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey: null, videoLimitHit: false, videoLimitReason: '' });
   }
 })()"#;
 
@@ -3711,10 +3785,14 @@ pub(super) fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, pro
         const hit = window.__maamFindAuthPrompt();
         if (hit) return hit;
       }
-      const containers = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="authorize" i], [class*="consent" i]');
+      const containers = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="authorize" i]');
+      const cookieRe = /cookie|privacy\s+policy|隐私政策|隐私声明|使用\s*cookie|accept\s+all\s+cookies|manage\s+cookies|newsletter|订阅通知/i;
+      const emptyRe = /暂无(?:批准|审批)记录|没有(?:待处理|新的)?(?:批准|审批)|no\s+approvals?|approval\s+history/i;
       for (const box of containers) {
+        if (box.closest && box.closest('nav, aside, [class*="markdown" i], article')) continue;
         if (!isVisibleEl(box, 120, 60)) continue;
         const txt = (box.innerText || '').trim();
+        if (cookieRe.test(txt) || emptyRe.test(txt)) continue;
         if (!/授权|允许|始终允许|批准|请求访问|权限|approve|authorize|permission/i.test(txt)) continue;
         const btns = box.querySelectorAll('button, [role="button"]');
         for (const b of btns) {
@@ -4286,25 +4364,35 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
 
     const findInteractiveInputPrompt = (mainComposer) => {
       const inputs = Array.from(document.querySelectorAll('input'));
-      const secretRe = /密码|口令|sudo|password|passphrase|验证码|otp|2fa|pin|token|密匙|密钥/i;
+      const secretRe = /密码|口令|sudo|password|passphrase|验证码|动态码|安全码|otp|2fa|totp|pin\s*code|安全\s*pin|access\s*token|api\s*token|密匙|密钥/i;
+      const searchRe = /search|filter|搜索|筛选|查找/i;
+      const modalSel = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [class*="modal" i], [class*="dialog" i], [class*="auth" i], [class*="sudo" i], [class*="verify" i]';
       const pathLower = (location.pathname || '').toLowerCase();
       for (const inp of inputs) {
         if (inp === mainComposer) continue;
         if (inp.disabled || inp.readOnly) continue;
         const itype = (inp.type || 'text').toLowerCase();
         if (!['password', 'text', 'number', 'tel'].includes(itype)) continue;
-        if (inp.closest && inp.closest('nav, aside, header')) continue;
+        if ((inp.getAttribute('role') || '').toLowerCase() === 'searchbox') continue;
+        if (inp.closest && inp.closest('nav, aside, header, [data-message-id], [class*="message" i], [class*="markdown" i], article')) continue;
         if (!isVisibleEl(inp, 40, 16)) continue;
-        const container = (inp.closest && inp.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, form, [class*="modal" i], [class*="dialog" i], [class*="card" i], [class*="prompt" i], [class*="auth" i]')) || inp.parentElement;
-        if (mainComposer && container && container.contains(mainComposer)) continue;
+        const container = inp.closest ? inp.closest(modalSel) : null;
+        if (!container) continue;
+        if (mainComposer && container.contains(mainComposer)) continue;
         const ph = (inp.getAttribute('placeholder') || inp.getAttribute('aria-label') || inp.getAttribute('name') || '').trim();
-        const boxTxt = ((container && container.innerText) || '').trim();
+        if (itype !== 'password' && searchRe.test(ph)) continue;
+        const labelEl = inp.id ? container.querySelector('label[for="' + inp.id.replace(/"/g, '\\"') + '"]') : inp.closest('label');
+        const labelTxt = ((labelEl && labelEl.textContent) || '').trim();
+        const headingEl = container.querySelector('h1, h2, h3, [role="heading"]');
+        const headingTxt = ((headingEl && headingEl.textContent) || '').trim();
+        const boxTxt = ((container.innerText) || '').trim();
         const isPassword = itype === 'password';
-        if (!isPassword && !secretRe.test(ph) && !secretRe.test(boxTxt)) continue;
+        const matchTarget = [ph, labelTxt, headingTxt.length <= 240 ? headingTxt : ''].join(' ');
+        if (!isPassword && !secretRe.test(matchTarget)) continue;
         if ((pathLower.includes('/login') || pathLower.includes('/signin')) && !job.lastText && !boxTxt.includes('sudo')) {
           continue;
         }
-        const summaryRaw = boxTxt || ph || (isPassword ? '页面请求输入密码以继续执行' : '页面请求输入校验信息以继续执行');
+        const summaryRaw = headingTxt || labelTxt || boxTxt || ph || (isPassword ? '页面请求输入密码以继续执行' : '页面请求输入校验信息以继续执行');
         const summary = summaryRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 4).join(' · ').slice(0, 180);
         return {
           kind: 'webview_input',
@@ -4336,26 +4424,35 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
           };
         }
       }
-      const containers = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="authorize" i], [class*="consent" i]');
+      const containers = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="authorize" i]');
+      const cookieRe = /cookie|privacy\s+policy|隐私政策|隐私声明|使用\s*cookie|accept\s+all\s+cookies|manage\s+cookies|newsletter|订阅通知/i;
+      const emptyRe = /暂无(?:批准|审批)记录|没有(?:待处理|新的)?(?:批准|审批)|no\s+approvals?|approval\s+history/i;
       for (const box of containers) {
-        if (box.closest && box.closest('nav, aside')) continue;
+        if (box.closest && box.closest('nav, aside, [class*="markdown" i], article')) continue;
         if (!isVisibleEl(box, 120, 60)) continue;
         const txt = (box.innerText || '').trim();
+        if (cookieRe.test(txt) || emptyRe.test(txt)) continue;
         if (!/授权|允许|始终允许|批准|请求访问|权限|确认继续|approve|authorize|permission/i.test(txt)) continue;
         const btns = Array.from(box.querySelectorAll('button, [role="button"]')).filter((b) => isVisibleEl(b, 20, 16) && !b.disabled);
-        const allowRe = /^(允许|始终允许|本次允许|批准|确认授权|同意|继续|确认|allow|allow once|always allow|approve|authorize|confirm|continue)$/i;
+        const allowRe = /^(允许|始终允许|本次允许|批准|确认授权|同意|approve|authorize|allow|allow once|always allow)$/i;
+        const softAllowRe = /^(继续|确认|confirm|continue)$/i;
         const denyRe = /^(拒绝|取消|不同意|deny|reject|cancel|decline)$/i;
         const opts = [];
+        let hasStrongAllow = false;
         for (const b of btns) {
           const label = ((b.innerText || b.getAttribute('aria-label') || '') + '').trim();
           if (!label) continue;
           if (allowRe.test(label) && !opts.some((o) => o.label === label)) {
+            hasStrongAllow = true;
+            opts.push({ label, decision: 'click:' + label, destructive: false });
+          } else if (softAllowRe.test(label) && !opts.some((o) => o.label === label)) {
             opts.push({ label, decision: 'click:' + label, destructive: false });
           } else if (denyRe.test(label) && !opts.some((o) => o.label === label)) {
             opts.push({ label, decision: 'click:' + label, destructive: true });
           }
         }
-        if (opts.some((o) => !o.destructive)) {
+        const hasReject = opts.some((o) => o.destructive);
+        if (opts.some((o) => !o.destructive) && (hasStrongAllow || hasReject)) {
           return {
             kind: 'webview_click',
             inputMode: null,
@@ -4882,10 +4979,20 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
     const relevantNet = netEntries.filter((e) => {
       const u = (e.url || '').toLowerCase();
       const patMatch = apiPats.length ? apiPats.some((p) => u.includes(p)) : false;
-      return e.method === 'POST' || e.isStream || patMatch;
+      if (apiPats.length > 0) {
+        return patMatch || e.isStream;
+      }
+      return e.method === 'POST' || e.isStream;
     });
     const poolNet = relevantNet.filter((e) => e.method === 'POST' || e.isStream);
-    const activePostStream = poolNet.some((e) => (e.method === 'POST' || (e.isStream && !isAsyncAgent)) && !e.done && (now - (e.updatedAt || e.startedAt || 0)) < 12000);
+    const activePostStream = poolNet.some((e) => {
+      if (e.done) return false;
+      const idleMs = now - (e.updatedAt || e.startedAt || 0);
+      if (e.isStream) {
+        return idleMs < (isAsyncAgent ? 15000 : 55000);
+      }
+      return e.method === 'POST' && idleMs < 15000;
+    });
     const activePushStream = !isAsyncAgent && Boolean(netState && ((netState.wsLastAt > (job.netStartAt || 0) && now - netState.wsLastAt < 4000) || (netState.esLastAt > (job.netStartAt || 0) && now - netState.esLastAt < 4000)));
     const netGenerating = activePostStream || activePushStream;
 
@@ -4994,6 +5101,30 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
 
     const stableMs = now - (job.lastChangedAt || job.startedAt);
     const elapsedMs = now - job.startedAt;
+    if (!candidateText && !job.lastText && elapsedMs >= 15000 && now - (job.lastScrollAt || 0) >= 6000) {
+      job.lastScrollAt = now;
+      try {
+        const scrollTargets = [searchRoot, document.scrollingElement];
+        for (const t of scrollTargets) {
+          if (t && t.scrollHeight > t.clientHeight + 40) {
+            t.scrollTop = t.scrollHeight;
+          }
+        }
+        if (searchRoot && searchRoot.querySelectorAll) {
+          let scrolled = 0;
+          for (const el of searchRoot.querySelectorAll('div, section, main')) {
+            if (scrolled >= 4) break;
+            if (el.scrollHeight > el.clientHeight + 120) {
+              const ov = getComputedStyle(el).overflowY;
+              if (ov === 'auto' || ov === 'scroll') {
+                el.scrollTop = el.scrollHeight;
+                scrolled += 1;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
     const recentDomMut = Boolean(job.lastDomMutAt && (now - job.lastDomMutAt) < (isAsyncAgent ? 2500 : 1200));
     const effectiveGenerating = isGenerating || recentDomMut;
 
@@ -5187,7 +5318,20 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
         ? (elapsedMs >= 95000)
         : (!isGenerating && elapsedMs >= 65000);
     if (timedOut) {
+      let streamFallback = '';
+      if (!stillUnsent) {
+        for (let i = relevantNet.length - 1; i >= 0; i--) {
+          const nt = cleanChrome((relevantNet[i].text || '').trim());
+          if (nt && !isSameAsPrompt(nt) && !isOldBaselineText(nt)) {
+            streamFallback = nt;
+            break;
+          }
+        }
+      }
       cleanupJob();
+      if (streamFallback) {
+        return JSON.stringify({ state: 'done', text: streamFallback, media: [] });
+      }
       const waitedSec = Math.round(elapsedMs / 1000);
       const msg = stillUnsent
         ? '消息已填入但未能自动触发发送，请前往该账号页面检查输入框'
@@ -5196,6 +5340,9 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
           : (!sentIntoDom && !relevantNet.some((e) => e.method === 'POST'))
             ? '未检测到发送请求发出，请检查该账号登录或网络状态后重试'
             : ('发送后未检测到新回复（已等待 ' + waitedSec + ' 秒），可前往查看或手动重试');
+      if (!stillUnsent && (okPost || sentIntoDom)) {
+        return JSON.stringify({ state: 'timeout_reconcile', text: '', error: msg });
+      }
       return JSON.stringify({ state: 'error', text: '', error: msg });
     }
 
