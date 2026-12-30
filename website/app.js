@@ -407,7 +407,8 @@
     },
   };
 
-  let currentLang = "zh";
+  const isChineseLocale = (raw) => /^zh(?:[-_]|$)/i.test(String(raw || "").trim());
+  let currentLang = "en";
   let activeTab = "group";
   let activeQr = null;
   let detectedOs = detectOs();
@@ -573,7 +574,7 @@
   }
 
   function applyLanguage(lang) {
-    currentLang = lang === "en" ? "en" : "zh";
+    currentLang = isChineseLocale(lang) ? "zh" : "en";
     safeStorageSet("diehao-lang", currentLang);
     document.documentElement.lang = currentLang === "en" ? "en" : "zh-CN";
     document.title =
@@ -670,9 +671,10 @@
 
     const savedLang = safeStorageGet("diehao-lang");
     if (savedLang) {
-      currentLang = savedLang === "en" ? "en" : "zh";
-    } else if (navigator.language && !navigator.language.toLowerCase().startsWith("zh")) {
-      currentLang = "en";
+      currentLang = isChineseLocale(savedLang) ? "zh" : "en";
+    } else {
+      const primaryLocale = navigator.language || (navigator.languages && navigator.languages[0]) || "";
+      currentLang = isChineseLocale(primaryLocale) ? "zh" : "en";
     }
 
     document.getElementById("theme-toggle")?.addEventListener("click", () => {

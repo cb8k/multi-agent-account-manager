@@ -362,6 +362,7 @@ export interface AppSettings {
   translationSecondaryLang?: string;
   translationMuseUuids?: string[];
   museVideoAutoSwitchEnabled?: boolean;
+  museDirectIncludeHistory?: boolean;
   museVideoSwitchScope?: "same_group" | "specific_group" | "all";
   museVideoSwitchGroup?: string | null;
   museVideoCooldownHours?: number;
@@ -392,6 +393,43 @@ export interface AiReplyNotificationPayload {
   windowFocused?: boolean;
 }
 
+export interface IpPurityReport {
+  ip: string;
+  score: number;
+  level: "excellent" | "good" | "medium" | "high_risk" | string;
+  ipType: "residential" | "mobile" | "business" | "datacenter" | "unknown" | string;
+  isNative?: boolean | null;
+  isProxy: boolean;
+  isVpn: boolean;
+  isTor: boolean;
+  isDatacenter: boolean;
+  isMobile: boolean;
+  fraudScore?: number | null;
+  asn?: string | null;
+  org?: string | null;
+  isp?: string | null;
+  countryCode?: string | null;
+  location?: string | null;
+  sources: string[];
+}
+
+export type TunBypassStatus =
+  | "no_tun"
+  | "bypassed"
+  | "tun_not_bypassed"
+  | "bypass_fallback"
+  | "unsupported";
+
+export interface NetworkDiag {
+  detectedTunIface?: string;
+  physicalIface?: string;
+  tunBypassStatus: TunBypassStatus | string;
+  systemProxyUrl?: string;
+  dnsMode?: string;
+  nodeEndpoint?: string;
+  warnings?: string[];
+}
+
 export interface ProxyTestResult {
   ok: boolean;
   latencyMs: number;
@@ -401,7 +439,14 @@ export interface ProxyTestResult {
   message: string;
   exitIp?: string;
   exitLocation?: string;
+  exitPurity?: IpPurityReport | null;
   routeLabel?: string;
+  relayLabel?: string;
+  relayIp?: string;
+  relayLocation?: string;
+  landingLabel?: string;
+  networkDiag?: NetworkDiag | null;
+  testRunId?: string;
 }
 
 export interface QuotaDetail {
@@ -423,6 +468,7 @@ export interface SubscriptionNode {
   port: number;
   outbound: unknown;
   enabled: boolean;
+  dnsServers?: string[];
 }
 
 export interface ProxyPool {
@@ -476,6 +522,11 @@ export interface AccountRecord {
   cueAgents?: CueAgentProfile[];
   activeCueAgentUid?: string | null;
   videoQuotaCooldownUntilMs?: number | null;
+  videoQuotaCooldownKind?: "daily" | "weekly" | "region" | string | null;
+  videoQuotaCooldownReason?: string | null;
+  videoQuotaStreak?: number;
+  videoCompletedTimestampsMs?: number[];
+  videoObservedDailyCap?: number | null;
 }
 
 export interface ConflictItem {
@@ -487,6 +538,7 @@ export type GroupReplyStatus =
   | "queued"
   | "sending"
   | "streaming"
+  | "reconciling"
   | "waiting_approval"
   | "done"
   | "needs_auth"
@@ -877,6 +929,7 @@ export interface ManagerSnapshot {
 }
 
 export interface UpdateCheckResult {
+  edition?: "official" | "community" | string;
   currentVersion: string;
   latestVersion: string;
   hasUpdate: boolean;
@@ -1079,12 +1132,24 @@ export interface LotteryPublicWinner {
   prizeKind: string;
 }
 
+export interface LotteryRoundEntry {
+  round: LotteryRound;
+  previewMode?: boolean;
+  needEmailBind: boolean;
+  joined: boolean;
+  eligible: boolean;
+  ineligibleReason: string;
+  myWin: LotteryWinItem | null;
+  winners: LotteryPublicWinner[];
+}
+
 export interface LotteryCurrentPayload {
   loggedIn: boolean;
   previewMode?: boolean;
   needEmailBind: boolean;
   unclaimedCount?: number;
   round: LotteryRound | null;
+  rounds?: LotteryRoundEntry[];
   joined: boolean;
   eligible: boolean;
   ineligibleReason: string;

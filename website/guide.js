@@ -986,7 +986,8 @@ npx -y @playwright/mcp@latest`;
     },
   };
 
-  let currentLang = "zh";
+  const isChineseLocale = (raw) => /^zh(?:[-_]|$)/i.test(String(raw || "").trim());
+  let currentLang = "en";
   let tocObserver = null;
 
   function safeStorageGet(key) {
@@ -1442,7 +1443,7 @@ npx -y @playwright/mcp@latest`;
   }
 
   function applyLanguage(lang) {
-    currentLang = lang === "en" ? "en" : "zh";
+    currentLang = isChineseLocale(lang) ? "zh" : "en";
     safeStorageSet("diehao-lang", currentLang);
     document.documentElement.lang = currentLang === "en" ? "en" : "zh-CN";
     document.title =
@@ -1468,9 +1469,10 @@ npx -y @playwright/mcp@latest`;
 
     const savedLang = safeStorageGet("diehao-lang");
     if (savedLang) {
-      currentLang = savedLang === "en" ? "en" : "zh";
-    } else if (navigator.language && !navigator.language.toLowerCase().startsWith("zh")) {
-      currentLang = "en";
+      currentLang = isChineseLocale(savedLang) ? "zh" : "en";
+    } else {
+      const primaryLocale = navigator.language || (navigator.languages && navigator.languages[0]) || "";
+      currentLang = isChineseLocale(primaryLocale) ? "zh" : "en";
     }
 
     document.getElementById("theme-toggle")?.addEventListener("click", () => {
