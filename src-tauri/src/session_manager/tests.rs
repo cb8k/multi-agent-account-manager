@@ -71,6 +71,8 @@
       notes: Vec::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
 
@@ -196,6 +198,8 @@
       notes: Vec::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
 
@@ -493,6 +497,8 @@
       notes: Vec::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
 
@@ -1203,6 +1209,8 @@
       notes: Vec::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
 
@@ -1348,6 +1356,8 @@
       notes: Vec::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
 
@@ -1581,6 +1591,8 @@
       notes: Vec::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
 
@@ -2286,6 +2298,8 @@
       notes: Vec::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
 
@@ -2711,6 +2725,8 @@
       notes: Vec::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
     let mgr = SessionManager::new(temp_dir.clone());
@@ -2861,6 +2877,8 @@
       notes: Vec::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     };
     let remove_set: HashSet<AccountKey> = [k_m1.clone(), k_c1.clone()].into_iter().collect();
     let removed = SessionManager::remove_accounts_from_store(&mut store, &remove_set);
@@ -3310,6 +3328,8 @@
       notes: Vec::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     };
     save_store_atomic(&temp_dir.join("accounts.json"), &store).unwrap();
     let mgr = SessionManager::new(temp_dir.clone());
@@ -3402,6 +3422,8 @@
       notes: Vec::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     };
     save_store_atomic(&temp_dir.join("accounts.json"), &store).unwrap();
     let mgr = SessionManager::new(temp_dir.clone());

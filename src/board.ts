@@ -17,7 +17,11 @@ import type {
   AccountKey,
   DirectApprovalOption,
   GroupChatMessage,
+  LedgerStatus,
+  LedgerTask,
   ManagerSnapshot,
+  MemberRole,
+  MemberRoleKind,
 } from "./types";
 
 export interface BoardHooks {
@@ -70,6 +74,7 @@ interface BoardTask {
   openGroupId: string | null;
   openDirect: { providerId: string; uuid: string } | null;
   mergedCount: number;
+  ledgerId: string | null;
 }
 
 interface BoardMember {
@@ -81,6 +86,7 @@ interface BoardMember {
   workLabel: string;
   quotaPercent: number | null;
   quotaText: string | null;
+  role: MemberRoleKind | null;
 }
 
 interface BoardSnapshot {
@@ -137,6 +143,7 @@ let showAllTasks = false;
 let actionBusyId: string | null = null;
 let retryArmedId: string | null = null;
 let boardNotice = "";
+let ledgerFormOpen = false;
 let prefs: BoardPrefs = loadPrefs();
 
 function loadPrefs(): BoardPrefs {
@@ -321,10 +328,132 @@ function taskFromMessage(
     openGroupId: args.groupId,
     openDirect: args.direct,
     mergedCount: 1,
+    ledgerId: null,
   };
 }
 
-/** 一处聚合：群任务卡 + 群/单聊消息 + 账号异常 → BoardSnapshot。 */
+
+/* ---- 本地任务台账（Pachat 原语本地化：纯本地，不连外部服务器） ---- */
+export const LEDGER_STATUS_LABEL: Record<LedgerStatus, string> = {
+  todo: "待开工", doing: "进行中", blocked: "卡点", review: "待验收", done: "已完成",
+};
+export const ROLE_LABEL: Record<MemberRoleKind, string> = {
+  lead: "领队", exec: "执行", checker: "核查",
+};
+
+export function ledgerOverdue(task: LedgerTask, now: number): boolean {
+  return task.status !== "done" && Boolean(task.dueAtMs) && (task.dueAtMs as number) < now;
+}
+export function ledgerAwaitingChoice(task: LedgerTask): boolean {
+  return Boolean(task.choices) && task.choices?.chosen == null;
+}
+/** 台账状态 → 看板状态：待验收/待拍板→待确认，卡点/逾期→异常。 */
+export function ledgerBoardStatus(task: LedgerTask, now: number): BoardStatus {
+  if (ledgerOverdue(task, now) || task.status === "blocked") return "error";
+  if (ledgerAwaitingChoice(task) || task.status === "review") return "pending";
+  if (task.status === "doing") return "running";
+  if (task.status === "done") return "done";
+  return "waiting";
+}
+/** 抢任务防重：已被指派的不能被别人重复认领；未指派才可认领。 */
+export function claimLedgerTask(
+  tasks: LedgerTask[], id: string, memberKey: string, memberName: string, now: number
+): { tasks: LedgerTask[]; error: string | null } {
+  const task = tasks.find((item) => item.id === id);
+  if (!task) return { tasks, error: "任务不存在" };
+  const current = task.assignee ? `${task.assignee.providerId}:${task.assignee.uuid}` : "";
+  if (current && current !== memberKey) {
+    return { tasks, error: `已被 ${task.assigneeName || "他人"} 认领，不能重复抢` };
+  }
+  if (current === memberKey) return { tasks, error: null };
+  const [providerId, ...rest] = memberKey.split(":");
+  return {
+    error: null,
+    tasks: tasks.map((item) => item.id === id ? {
+      ...item,
+      assignee: { providerId, uuid: rest.join(":") },
+      assigneeName: memberName,
+      status: item.status === "todo" ? "doing" as LedgerStatus : item.status,
+      updatedAtMs: now,
+      progress: [...item.progress, { text: `${memberName} 认领开工`, by: memberName, atMs: now }],
+    } : item),
+  };
+}
+/** 拍板：记录选择并推进状态（待验收→已完成，其余→进行中）。 */
+export function decideLedgerChoice(
+  tasks: LedgerTask[], id: string, optionIndex: number, now: number
+): LedgerTask[] {
+  return tasks.map((task) => {
+    if (task.id !== id || !task.choices || task.choices.chosen != null) return task;
+    if (optionIndex < 0 || optionIndex >= task.choices.options.length) return task;
+    return {
+      ...task,
+      choices: { ...task.choices, chosen: optionIndex },
+      status: task.status === "review" ? "done" as LedgerStatus : "doing" as LedgerStatus,
+      updatedAtMs: now,
+      progress: [...task.progress, {
+        text: `已拍板：${task.choices.options[optionIndex]}`,
+        by: "Otto",
+        atMs: now,
+      }],
+    };
+  });
+}
+
+function ledgerBoardTasks(snapshot: ManagerSnapshot, now: number): BoardTask[] {
+  return (snapshot.ledgerTasks ?? []).flatMap((task) => {
+    const status = ledgerBoardStatus(task, now);
+    if (status === "done" && now - task.updatedAtMs > DONE_WINDOW_MS) return [];
+    const overdue = ledgerOverdue(task, now);
+    const steps: BoardStep[] = [
+      { label: `${t("台账创建")}：${snippet(task.title, 80)}`, atMs: task.createdAtMs },
+    ];
+    if (task.handoffFrom) {
+      steps.push({ label: `↪ ${t("转交自")} ${task.handoffFrom}`, atMs: null });
+    }
+    if (task.dueAtMs) {
+      steps.push({
+        label: `${t("预计回传")}：${new Date(task.dueAtMs).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}${overdue ? `（${t("已逾期")}）` : ""}`,
+        atMs: null,
+      });
+    }
+    for (const entry of task.progress) {
+      steps.push({ label: `${entry.by ? `${entry.by}：` : ""}${snippet(entry.text, 100)}`, atMs: entry.atMs });
+    }
+    if (task.choices) {
+      steps.push({
+        label: task.choices.chosen == null
+          ? `${t("待拍板")}：${snippet(task.choices.question, 60)}`
+          : `${t("已拍板")}：${task.choices.options[task.choices.chosen] ?? ""}`,
+        atMs: null,
+      });
+    }
+    const detail = overdue
+      ? t("已逾期")
+      : ledgerAwaitingChoice(task)
+        ? t("待拍板")
+        : t(LEDGER_STATUS_LABEL[task.status]);
+    return [{
+      id: `ledger:${task.id}`,
+      status,
+      title: snippet(task.title) || t("未命名任务"),
+      memberKey: task.assignee ? keyOf(task.assignee) : "",
+      memberName: task.assigneeName?.trim() || t("未指派"),
+      detail: task.handoffFrom ? `↪ ${detail}` : detail,
+      sourceLabel: t("任务台账"),
+      updatedAtMs: task.updatedAtMs,
+      steps,
+      approval: null,
+      retry: null,
+      openGroupId: null,
+      openDirect: null,
+      mergedCount: 1,
+      ledgerId: task.id,
+    }];
+  });
+}
+
+/** 一处聚合：群任务卡 + 群/单聊消息 + 账号异常 + 本地台账 → BoardSnapshot。 */
 function promptsFor(messages: GroupChatMessage[]): Map<string, string> {
   const prompts = new Map<string, string>();
   for (const msg of messages) if (msg.role === "user") prompts.set(msg.id, msg.content);
@@ -414,6 +543,7 @@ export function buildBoardSnapshot(snapshot: ManagerSnapshot): BoardSnapshot {
         openGroupId: group.id,
         openDirect: null,
         mergedCount: 1,
+        ledgerId: null,
       });
     }
   }
@@ -454,8 +584,10 @@ export function buildBoardSnapshot(snapshot: ManagerSnapshot): BoardSnapshot {
       openGroupId: null,
       openDirect: { providerId: err.providerId, uuid: err.uuid },
       mergedCount: 1,
+      ledgerId: null,
     });
   }
+  tasks.push(...ledgerBoardTasks(snapshot, Date.now()));
   // 按会话内记录 ID 去重；同一成员的两次独立失败必须可分别重试。
   const seen = new Set<string>();
   const deduped = tasks.sort((a, b) => b.updatedAtMs - a.updatedAtMs).filter(task => {
@@ -489,6 +621,7 @@ export function buildBoardSnapshot(snapshot: ManagerSnapshot): BoardSnapshot {
     if (lastDone) return `${t("最近完成")} · ${lastDone.title}`;
     return t("待派活");
   };
+  const roleOf = new Map((snapshot.memberRoles ?? []).map((r) => [r.memberKey, r.role]));
   const members: BoardMember[] = snapshot.accounts.map((acc) => {
     const memberKey = `${acc.providerId}:${acc.uuid}`;
     const presence =
@@ -506,6 +639,7 @@ export function buildBoardSnapshot(snapshot: ManagerSnapshot): BoardSnapshot {
       workLabel: workFor(memberKey),
       quotaPercent: acc.quotaPercent,
       quotaText: acc.quotaText,
+      role: roleOf.get(memberKey) ?? null,
     };
   });
   for (const ext of snapshot.externalAgents) {
@@ -523,6 +657,7 @@ export function buildBoardSnapshot(snapshot: ManagerSnapshot): BoardSnapshot {
       workLabel: workFor(memberKey),
       quotaPercent: null,
       quotaText: null,
+      role: roleOf.get(memberKey) ?? null,
     });
   }
   return { tasks: deduped, members, counts };
@@ -632,7 +767,7 @@ function renderBoard(): void {
       .filter((member) => board.tasks.some((task) => task.memberKey === member.key))
       .map(
         (member) =>
-          `<button class="board-chip ${memberFilter === member.key ? "active" : ""}" data-board-member="${escapeHtml(member.key)}" type="button">${escapeHtml(member.name)} · ${escapeHtml(member.providerLabel)}</button>`
+          `<button class="board-chip ${memberFilter === member.key ? "active" : ""}" data-board-member="${escapeHtml(member.key)}" type="button">${escapeHtml(member.name)}${member.role ? ` · ${t(ROLE_LABEL[member.role])}` : ""} · ${escapeHtml(member.providerLabel)}</button>`
       ),
   ].join("");
   const statusChips = STATUS_ORDER.map(
@@ -683,6 +818,36 @@ function renderBoard(): void {
                     }</button>`
                   : ""
               }
+
+              ${task.ledgerId ? (() => {
+                const lt = (snapshot.ledgerTasks ?? []).find((item) => item.id === task.ledgerId);
+                if (!lt) return "";
+                const statusBtns = (["todo", "doing", "blocked", "review", "done"] as LedgerStatus[])
+                  .filter((st) => st !== lt.status)
+                  .map((st) => `<button class="board-action-btn" data-ledger-status="${escapeHtml(lt.id)}" data-ledger-to="${st}" type="button">${t(LEDGER_STATUS_LABEL[st])}</button>`)
+                  .join("");
+                const choiceBtns = lt.choices && lt.choices.chosen == null
+                  ? lt.choices.options.map((opt, i) =>
+                      `<button class="board-action-btn primary" data-ledger-decide="${escapeHtml(lt.id)}" data-ledger-option="${i}" type="button">${escapeHtml(opt)}${locked ? ` · ${t("指纹确认")}` : ""}</button>`).join("")
+                  : "";
+                return `${statusBtns}${choiceBtns}
+                ${locked ? `<span class="board-hint">${t("锁屏只看计数，拍板与编辑解锁后处理")}</span>` : `
+                <span class="board-ledger-inline">
+                  <input class="board-input" data-ledger-progress="${escapeHtml(lt.id)}" type="text" placeholder="${t("报一句进度")}" maxlength="120" />
+                  <button class="board-action-btn" data-ledger-progress-add="${escapeHtml(lt.id)}" type="button">${t("上报")}</button>
+                </span>
+                <button class="board-action-btn" data-ledger-handoff="${escapeHtml(lt.id)}" type="button">${lt.handoffFrom ? t("取消转交标记") : t("标记转交")}</button>
+                ${lt.choices ? "" : `<span class="board-ledger-inline">
+                  <input class="board-input" data-ledger-choices="${escapeHtml(lt.id)}" type="text" placeholder="${t("待拍板选项，逗号分隔 2-4 个")}" maxlength="120" />
+                  <button class="board-action-btn" data-ledger-choices-add="${escapeHtml(lt.id)}" type="button">${t("挂选项卡")}</button>
+                </span>`}
+                ${lt.assignee ? "" : `<select class="board-input" data-ledger-claim-select="${escapeHtml(lt.id)}">
+                  <option value="">${t("选择认领人")}</option>
+                  ${board.members.map((m) => `<option value="${escapeHtml(m.key)}" data-name="${escapeHtml(m.name)}">${escapeHtml(m.name)}</option>`).join("")}
+                </select>
+                <button class="board-action-btn" data-ledger-claim="${escapeHtml(lt.id)}" type="button">${t("认领")}</button>`}
+                <button class="board-action-btn danger" data-ledger-delete="${escapeHtml(lt.id)}" type="button">${t("删除")}</button>`}`;
+              })() : ""}
               <button class="board-action-btn" data-board-pin="${escapeHtml(task.id)}" type="button">${pinned ? t("取消置顶") : t("置顶")}</button>
               <button class="board-action-btn" data-board-snooze="${escapeHtml(task.id)}" type="button">${t("稍后提醒（1 小时）")}</button>
               ${
@@ -724,15 +889,37 @@ function renderBoard(): void {
           .join("")}
       </section>`
     : `<section class="board-quota"><div class="board-section-title">${t("剩余额度")}</div><div class="board-hint">${t("暂无额度数据，打开账号页刷新后显示")}</div></section>`;
+
+  const ledgerFormHtml = locked
+    ? ""
+    : `<section class="board-ledger-form">
+        <div class="board-section-title">${t("任务台账")} <button class="board-link" data-ledger-toggle type="button">${ledgerFormOpen ? t("收起") : `＋ ${t("建任务")}`}</button></div>
+        ${ledgerFormOpen ? `<div class="board-ledger-fields">
+          <input class="board-input" data-ledger-title type="text" placeholder="${t("任务标题")}" maxlength="200" />
+          <select class="board-input" data-ledger-assignee>
+            <option value="">${t("未指派（可认领）")}</option>
+            ${board.members.map((m) => `<option value="${escapeHtml(m.key)}" data-name="${escapeHtml(m.name)}">${escapeHtml(m.name)}</option>`).join("")}
+          </select>
+          <select class="board-input" data-ledger-due>
+            <option value="0">${t("不设预计回传")}</option>
+            <option value="1">${t("1 小时后回传")}</option>
+            <option value="4">${t("4 小时后回传")}</option>
+            <option value="24">${t("明天回传")}</option>
+            <option value="72">${t("3 天后回传")}</option>
+          </select>
+          <button class="board-action-btn primary" data-ledger-create type="button">${t("创建")}</button>
+        </div>` : ""}
+      </section>`;
   const membersHtml = board.members
     .map(
       (member) => `<div class="board-member">
         <span class="board-dot presence-${member.presenceKind}"></span>
         <span class="board-task-text">
-          <span class="board-task-title">${escapeHtml(member.name)} <span class="board-member-provider">${escapeHtml(member.providerLabel)}</span></span>
+          <span class="board-task-title">${escapeHtml(member.name)}${member.role ? ` <span class="board-role-badge">${t(ROLE_LABEL[member.role])}</span>` : ""} <span class="board-member-provider">${escapeHtml(member.providerLabel)}</span></span>
           <span class="board-task-meta">${escapeHtml(member.workLabel)}</span>
           <span class="board-task-source">${escapeHtml(member.presenceLabel)}${member.quotaPercent != null ? ` · ${t("剩余")} ${member.quotaPercent}%` : member.quotaText ? ` · ${escapeHtml(snippet(member.quotaText, 24))}` : ` · ${t("额度未知")}`}</span>
         </span>
+        ${locked ? "" : `<button class="board-action-btn" data-ledger-role="${escapeHtml(member.key)}" type="button">${t("角色")}</button>`}
       </div>`
     )
     .join("");
@@ -758,6 +945,7 @@ function renderBoard(): void {
         </div>
         ${tasks.length > PAGE_SIZE ? `<button class="board-more" data-board-more type="button">${showAllTasks ? t("收起") : `${t("展开全部")}（${tasks.length}）`}</button>` : ""}
         ${snoozedCount > 0 ? `<div class="board-hint board-snoozed">${snoozedCount} ${t("项已稍后提醒")} <button class="board-link" data-board-unsnooze type="button">${t("恢复")}</button></div>` : ""}
+        ${ledgerFormHtml}
         ${quotaHtml}
       </section>
       <section class="board-page">
@@ -780,6 +968,7 @@ function renderBoard(): void {
     </div>
   </div>`;
   bindBoardEvents(board);
+
   const pager = rootEl.querySelector<HTMLElement>("[data-board-pager]");
   if (pager && activePage === "members") {
     pager.scrollLeft = pager.clientWidth;
@@ -815,6 +1004,30 @@ async function authenticateIfLocked(reason: string): Promise<boolean> {
     boardNotice = `${t("验证失败，操作未执行")}：${String(err)}`;
     return false;
   }
+}
+
+
+async function saveLedger(tasks: LedgerTask[], roles?: MemberRole[]): Promise<void> {
+  if (!hooks) return;
+  const snapshot = hooks.getSnapshot();
+  try {
+    const next = await invoke<ManagerSnapshot>("save_board_ledger", {
+      tasks,
+      roles: roles ?? snapshot?.memberRoles ?? [],
+    });
+    hooks.onSnapshot(next);
+  } catch (err) {
+    boardNotice = `${t("台账保存失败")}：${String(err)}`;
+  }
+  renderBoard();
+}
+function ledgerTasksNow(): LedgerTask[] {
+  return hooks?.getSnapshot()?.ledgerTasks ?? [];
+}
+function updateLedger(id: string, patch: Partial<LedgerTask>): void {
+  const now = Date.now();
+  void saveLedger(ledgerTasksNow().map((task) =>
+    task.id === id ? { ...task, ...patch, updatedAtMs: now } : task));
 }
 
 async function runApproval(task: BoardTask, decision: string): Promise<void> {
@@ -1022,6 +1235,99 @@ function bindBoardEvents(board: BoardSnapshot): void {
       boardNotice = muted ? t("已取消静音") : t("已临时静音 1 小时（非紧急提醒）");
       renderBoard();
     }
+  });
+  on("[data-ledger-toggle]", () => { ledgerFormOpen = !ledgerFormOpen; renderBoard(); });
+  on("[data-ledger-create]", () => {
+    const title = rootEl?.querySelector<HTMLInputElement>("[data-ledger-title]")?.value.trim() ?? "";
+    if (!title) { boardNotice = t("先填任务标题"); renderBoard(); return; }
+    const sel = rootEl?.querySelector<HTMLSelectElement>("[data-ledger-assignee]");
+    const dueHours = Number(rootEl?.querySelector<HTMLSelectElement>("[data-ledger-due]")?.value ?? 0);
+    const now = Date.now();
+    const memberKey = sel?.value ?? "";
+    const memberName = sel?.selectedOptions[0]?.dataset.name ?? "";
+    const [providerId, ...rest] = memberKey.split(":");
+    const task: LedgerTask = {
+      id: `lt-${now}-${Math.random().toString(36).slice(2, 8)}`,
+      title,
+      assignee: memberKey ? { providerId, uuid: rest.join(":") } : null,
+      assigneeName: memberName,
+      status: memberKey ? "doing" : "todo",
+      dueAtMs: dueHours > 0 ? now + dueHours * 3600_000 : null,
+      createdAtMs: now,
+      updatedAtMs: now,
+      progress: [{ text: memberKey ? `${t("指派给")} ${memberName}` : t("建任务，待认领"), by: "King", atMs: now }],
+      handoffFrom: null,
+      choices: null,
+    };
+    ledgerFormOpen = false;
+    boardNotice = t("台账任务已创建");
+    void saveLedger([task, ...ledgerTasksNow()]);
+  });
+  on<HTMLElement>("[data-ledger-status]", (el) => {
+    const id = el.dataset.ledgerStatus ?? "";
+    const to = el.dataset.ledgerTo as LedgerStatus;
+    const now = Date.now();
+    void saveLedger(ledgerTasksNow().map((task) => task.id === id ? {
+      ...task, status: to, updatedAtMs: now,
+      progress: [...task.progress, { text: `${t("状态")} → ${t(LEDGER_STATUS_LABEL[to])}`, by: "King", atMs: now }],
+    } : task));
+  });
+  on<HTMLElement>("[data-ledger-progress-add]", (el) => {
+    const id = el.dataset.ledgerProgressAdd ?? "";
+    const text = rootEl?.querySelector<HTMLInputElement>(`[data-ledger-progress="${CSS.escape(id)}"]`)?.value.trim() ?? "";
+    if (!text) return;
+    const now = Date.now();
+    void saveLedger(ledgerTasksNow().map((task) => task.id === id ? {
+      ...task, updatedAtMs: now,
+      progress: [...task.progress, { text, by: task.assigneeName || "King", atMs: now }],
+    } : task));
+  });
+  on<HTMLElement>("[data-ledger-handoff]", (el) => {
+    const id = el.dataset.ledgerHandoff ?? "";
+    const task = ledgerTasksNow().find((item) => item.id === id);
+    if (!task) return;
+    updateLedger(id, { handoffFrom: task.handoffFrom ? null : (task.assigneeName || "King") });
+  });
+  on<HTMLElement>("[data-ledger-choices-add]", (el) => {
+    const id = el.dataset.ledgerChoicesAdd ?? "";
+    const raw = rootEl?.querySelector<HTMLInputElement>(`[data-ledger-choices="${CSS.escape(id)}"]`)?.value ?? "";
+    const options = raw.split(/[,，、]/).map((o) => o.trim()).filter(Boolean).slice(0, 4);
+    if (options.length < 2) { boardNotice = t("选项卡要 2-4 个选项，逗号分隔"); renderBoard(); return; }
+    updateLedger(id, { choices: { question: t("待拍板"), options, chosen: null } });
+  });
+  on<HTMLElement>("[data-ledger-decide]", (el) => {
+    const id = el.dataset.ledgerDecide ?? "";
+    const idx = Number(el.dataset.ledgerOption ?? -1);
+    void (async () => {
+      // 拍板类沿用分级：锁态先指纹/设备凭据验证。
+      if (!(await authenticateIfLocked(t("确认拍板")))) { renderBoard(); return; }
+      boardNotice = t("已拍板");
+      await saveLedger(decideLedgerChoice(ledgerTasksNow(), id, idx, Date.now()));
+    })();
+  });
+  on<HTMLElement>("[data-ledger-claim]", (el) => {
+    const id = el.dataset.ledgerClaim ?? "";
+    const sel = rootEl?.querySelector<HTMLSelectElement>(`[data-ledger-claim-select="${CSS.escape(id)}"]`);
+    const memberKey = sel?.value ?? "";
+    if (!memberKey) { boardNotice = t("先选认领人"); renderBoard(); return; }
+    const result = claimLedgerTask(ledgerTasksNow(), id, memberKey, sel?.selectedOptions[0]?.dataset.name ?? "", Date.now());
+    if (result.error) { boardNotice = result.error; renderBoard(); return; }
+    void saveLedger(result.tasks);
+  });
+  on<HTMLElement>("[data-ledger-delete]", (el) => {
+    const id = el.dataset.ledgerDelete ?? "";
+    expandedTaskId = null;
+    void saveLedger(ledgerTasksNow().filter((task) => task.id !== id));
+  });
+  on<HTMLElement>("[data-ledger-role]", (el) => {
+    const memberKey = el.dataset.ledgerRole ?? "";
+    const roles = [...(hooks?.getSnapshot()?.memberRoles ?? [])];
+    const order: (MemberRoleKind | null)[] = [null, "lead", "exec", "checker"];
+    const current = roles.find((r) => r.memberKey === memberKey)?.role ?? null;
+    const next = order[(order.indexOf(current) + 1) % order.length];
+    const filtered = roles.filter((r) => r.memberKey !== memberKey);
+    if (next) filtered.push({ memberKey, role: next });
+    void saveLedger(ledgerTasksNow(), filtered);
   });
   const pager = rootEl.querySelector<HTMLElement>("[data-board-pager]");
   pager?.addEventListener("scroll", () => {

@@ -570,6 +570,49 @@ fn board_items(store: &AccountsStoreFile, now_ms: u64) -> Vec<BoardItem> {
       }
     }
   }
+
+  // 本地任务台账并入计数：待验收/待拍板→待确认，卡点/逾期→异常。
+  for task in &store.ledger_tasks {
+    let overdue = task.status != "done"
+      && task.due_at_ms.is_some_and(|due| due > 0 && due < effective_now && effective_now != u64::MAX);
+    let awaiting_choice = task.choices.as_ref().is_some_and(|c| c.chosen.is_none());
+    let status = if overdue || task.status == "blocked" {
+      BoardStatus::Error
+    } else if awaiting_choice || task.status == "review" {
+      BoardStatus::Pending
+    } else {
+      match task.status.as_str() {
+        "doing" => BoardStatus::Running,
+        "done" => {
+          if effective_now != u64::MAX && effective_now.saturating_sub(task.updated_at_ms) > DONE_WINDOW_MS {
+            continue;
+          }
+          BoardStatus::Done
+        }
+        _ => BoardStatus::Waiting,
+      }
+    };
+    let detail = if overdue {
+      "已逾期"
+    } else if awaiting_choice {
+      "待拍板"
+    } else {
+      match task.status.as_str() {
+        "blocked" => "卡点",
+        "review" => "待验收",
+        "doing" => "进行中",
+        "done" => "已完成",
+        _ => "待开工",
+      }
+    };
+    items.push(BoardItem {
+      provider: task.assignee.as_ref().map(|a| a.provider_id.as_str().to_owned()).unwrap_or_default(),
+      status,
+      name: if task.assignee_name.trim().is_empty() { "未指派".to_string() } else { task.assignee_name.clone() },
+      line: format!("{} · {}", truncate_chars(&task.title, 30), detail),
+      updated_at_ms: task.updated_at_ms,
+    });
+  }
   items.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
   items
 }

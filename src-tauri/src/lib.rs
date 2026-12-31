@@ -1858,6 +1858,21 @@ async fn set_persistent_notification(
   Ok(serde_json::json!({ "enabled": enabled }))
 }
 
+
+#[tauri::command]
+async fn save_board_ledger(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  tasks: Vec<crate::storage::LedgerTask>,
+  roles: Vec<crate::storage::MemberRole>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可保存任务台账".to_string());
+  }
+  mgr.save_board_ledger(&app, tasks, roles).await
+}
+
 #[tauri::command]
 async fn board_notification_panel(
   app: AppHandle,
@@ -5116,6 +5131,7 @@ pub fn run() {
       authenticate_board_action,
       set_board_mute,
       board_move_to_back,
+      save_board_ledger,
     ])
     .build(tauri::generate_context!())
     .expect("error while building tauri application")

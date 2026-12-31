@@ -435,3 +435,9 @@
 .lock-preview strong { font-size: 20px; }
 .lock-preview small { color: #d8ceca; letter-spacing: .04em; }
 .lock-tools { display: flex; gap: 8px; flex-wrap: wrap; }
+.board-role-badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: rgba(56,189,248,.18); color: #7dd3fc; }
+.board-ledger-form { margin-top: 14px; }
+.board-ledger-fields { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.board-input { background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16); border-radius: 10px; color: inherit; padding: 7px 10px; font-size: 13px; min-width: 0; }
+.board-ledger-fields .board-input:first-child { flex: 1 1 180px; }
+.board-ledger-inline { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }

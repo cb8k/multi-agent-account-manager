@@ -9,6 +9,7 @@ const SCHEMA: i64 = 1;
 const TABLES: &[&str] = &[
   "state", "accounts", "groups", "group_members", "conversations", "topics", "proxy_pools",
   "proxy_nodes", "external_agents", "custom_providers", "prompt_templates", "notes", "quota_sources",
+  "ledger_tasks", "member_roles",
 ];
 const GROUP_WINDOW: usize = 120;
 const DIRECT_WINDOW: usize = 80;
@@ -200,6 +201,8 @@ impl Writer<'_> {
     self.collection("custom_providers", "", &store.custom_providers, |provider| provider.id.clone())?;
     self.collection("prompt_templates", "", &store.prompt_templates, |template| template.id.clone())?;
     self.collection("notes", "", &store.notes, |note| note.id.clone())?;
+    self.collection("ledger_tasks", "", &store.ledger_tasks, |task| task.id.clone())?;
+    self.collection("member_roles", "", &store.member_roles, |role| role.member_key.clone())?;
     for (position, pool) in store.proxy_pools.iter().enumerate() {
       let mut head = pool.clone();
       head.subscription_nodes.clear();
@@ -353,6 +356,8 @@ impl Reader<'_> {
       custom_providers: reader.collection("custom_providers", "")?,
       prompt_templates: reader.collection("prompt_templates", "")?,
       notes: reader.collection("notes", "")?,
+      ledger_tasks: reader.collection("ledger_tasks", "")?,
+      member_roles: reader.collection("member_roles", "")?,
       cloud_account,
     };
     for pool in &mut store.proxy_pools {

@@ -1800,6 +1800,65 @@ impl GroupChatRecord {
   }
 }
 
+
+/// Cekindo Lab 本地任务台账（Pachat 原语本地化：纯本地，不连外部服务器）。
+/// status: todo 待开工 / doing 进行中 / blocked 卡点 / review 待验收 / done 已完成。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerProgress {
+  pub text: String,
+  #[serde(default)]
+  pub by: String,
+  #[serde(default)]
+  pub at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerChoices {
+  #[serde(default)]
+  pub question: String,
+  #[serde(default)]
+  pub options: Vec<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub chosen: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerTask {
+  pub id: String,
+  pub title: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub assignee: Option<AccountKey>,
+  #[serde(default)]
+  pub assignee_name: String,
+  #[serde(default = "default_ledger_status")]
+  pub status: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub due_at_ms: Option<u64>,
+  #[serde(default)]
+  pub created_at_ms: u64,
+  #[serde(default)]
+  pub updated_at_ms: u64,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub progress: Vec<LedgerProgress>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub handoff_from: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub choices: Option<LedgerChoices>,
+}
+
+fn default_ledger_status() -> String { "todo".to_string() }
+
+/// 成员角色：lead 领队 / exec 执行 / checker 核查（member_key = providerId:uuid）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberRole {
+  pub member_key: String,
+  pub role: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRecord {
@@ -2003,6 +2062,10 @@ pub struct AccountsStoreFile {
   pub cloud_account: CloudAccountSession,
   #[serde(default)]
   pub settings: AppSettings,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub ledger_tasks: Vec<LedgerTask>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub member_roles: Vec<MemberRole>,
 }
 
 impl Default for AccountsStoreFile {
@@ -2022,6 +2085,8 @@ impl Default for AccountsStoreFile {
       notes: Vec::new(),
       cloud_account: CloudAccountSession::default(),
       settings: AppSettings::default(),
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     }
   }
 }
@@ -3909,6 +3974,8 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
       cloud_account: CloudAccountSession::default(),
       quota_sources: Vec::new(),
       settings,
+      ledger_tasks: Vec::new(),
+      member_roles: Vec::new(),
     },
     dirty,
   ))

@@ -194,6 +194,10 @@ pub struct ManagerSnapshot {
   /// 常驻通知一行摘要预览（与 Android 通知同一文案）。
   #[serde(default)]
   pub persistent_notification_preview: String,
+  #[serde(default)]
+  pub ledger_tasks: Vec<crate::storage::LedgerTask>,
+  #[serde(default)]
+  pub member_roles: Vec<crate::storage::MemberRole>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2962,6 +2966,8 @@ impl SessionManager {
       persistent_notification_preview: crate::widget_data::notification_summary_line(
         &locked.store,
       ),
+      ledger_tasks: locked.store.ledger_tasks.clone(),
+      member_roles: locked.store.member_roles.clone(),
     }
   }
 
@@ -5239,6 +5245,51 @@ impl SessionManager {
   }
 
   /// 常驻通知开关：默认关（opt-in，与诊断上传同惯例）；开启后锁屏可见一行摘要。
+
+  /// 保存本地任务台账与成员角色（整表替换，前端纯逻辑做状态机；此处只做边界校验）。
+  pub async fn save_board_ledger(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    tasks: Vec<crate::storage::LedgerTask>,
+    roles: Vec<crate::storage::MemberRole>,
+  ) -> Result<ManagerSnapshot, String> {
+    if tasks.len() > 500 || roles.len() > 200 {
+      return Err("台账条目过多".to_string());
+    }
+    for task in &tasks {
+      if task.id.is_empty() || task.title.trim().is_empty() || task.title.chars().count() > 200 {
+        return Err("台账任务标题无效".to_string());
+      }
+      if !matches!(task.status.as_str(), "todo" | "doing" | "blocked" | "review" | "done") {
+        return Err("台账任务状态无效".to_string());
+      }
+      if task.progress.len() > 200 {
+        return Err("台账进度记录过多".to_string());
+      }
+      if let Some(choices) = &task.choices {
+        if choices.options.len() < 2 || choices.options.len() > 4 {
+          return Err("待拍板选项须为 2-4 个".to_string());
+        }
+        if choices.chosen.is_some_and(|i| i >= choices.options.len()) {
+          return Err("待拍板选择无效".to_string());
+        }
+      }
+    }
+    for role in &roles {
+      if !matches!(role.role.as_str(), "lead" | "exec" | "checker") {
+        return Err("成员角色无效".to_string());
+      }
+    }
+    {
+      let mut locked = self.inner.lock().await;
+      locked.store.ledger_tasks = tasks;
+      locked.store.member_roles = roles;
+      locked.persist()?;
+    }
+    self.push_widget_payload(app, true).await;
+    Ok(self.get_snapshot().await)
+  }
+
   pub async fn set_persistent_notification(
     self: &Arc<Self>,
     app: &AppHandle,
