@@ -972,7 +972,29 @@ export interface ManagerSnapshot {
   cloudAccount?: CloudAccountSnapshot;
   quotaSources?: QuotaSourceView[];
   persistentNotificationPreview?: string;
+  ledgerTasks?: LedgerTask[];
+  memberRoles?: MemberRole[];
 }
+
+/** 本地任务台账（Pachat 原语本地化，纯本地不连外部服务器）。 */
+export type LedgerStatus = "todo" | "doing" | "blocked" | "review" | "done";
+export interface LedgerProgress { text: string; by: string; atMs: number }
+export interface LedgerChoices { question: string; options: string[]; chosen?: number | null }
+export interface LedgerTask {
+  id: string;
+  title: string;
+  assignee?: AccountKey | null;
+  assigneeName: string;
+  status: LedgerStatus;
+  dueAtMs?: number | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+  progress: LedgerProgress[];
+  handoffFrom?: string | null;
+  choices?: LedgerChoices | null;
+}
+export type MemberRoleKind = "lead" | "exec" | "checker";
+export interface MemberRole { memberKey: string; role: MemberRoleKind }
 
 export interface UpdateCheckResult {
   edition?: "official" | "community" | string;
