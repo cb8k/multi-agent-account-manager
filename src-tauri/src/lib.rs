@@ -1,3 +1,4 @@
+mod agent_backend;
 #[cfg(desktop)]
 mod browser_bridge;
 mod desktop_tools;
@@ -643,6 +644,23 @@ async fn clear_direct_chat(
     return Err("仅账号管理页可以开启新对话".to_string());
   }
   mgr.clear_direct_chat(&app, &provider_id, &uuid).await
+}
+
+#[tauri::command]
+async fn switch_plugin_direct_mode_topic(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+  mode: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以切换对话模式".to_string());
+  }
+  mgr
+    .switch_plugin_direct_mode_topic(&app, &provider_id, &uuid, &mode)
+    .await
 }
 
 #[tauri::command]
@@ -2947,6 +2965,46 @@ async fn pull_cloud_sync(
 }
 
 #[tauri::command]
+async fn get_peer_account_statuses(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<Vec<crate::session_manager::PeerDeviceAccountReport>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以查看多端账号状态".to_string());
+  }
+  Ok(mgr.get_peer_account_statuses())
+}
+
+#[tauri::command]
+async fn request_peer_account_statuses(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<Vec<crate::session_manager::PeerDeviceAccountReport>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以刷新多端账号状态".to_string());
+  }
+  mgr.request_peer_account_statuses(&app).await
+}
+
+#[tauri::command]
+async fn force_sync_selected_accounts(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  account_keys: Vec<String>,
+  direction: String,
+  target_device_id: Option<String>,
+) -> Result<String, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以执行强制同步".to_string());
+  }
+  mgr
+    .force_sync_selected_accounts(&app, account_keys, direction, target_device_id)
+    .await
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn self_hosted_sync_auth(
   app: AppHandle,
@@ -4891,6 +4949,7 @@ pub fn run() {
       send_direct_message,
       resolve_direct_approval,
       clear_direct_chat,
+      switch_plugin_direct_mode_topic,
       cancel_direct_message,
       retry_direct_message,
       export_chat_markdown,
@@ -5018,6 +5077,9 @@ pub fn run() {
       push_cloud_sync,
       pull_cloud_sync,
       self_hosted_sync_auth,
+      get_peer_account_statuses,
+      request_peer_account_statuses,
+      force_sync_selected_accounts,
       self_hosted_sync_list_devices,
       self_hosted_sync_revoke_device,
       self_hosted_sync_logout,
