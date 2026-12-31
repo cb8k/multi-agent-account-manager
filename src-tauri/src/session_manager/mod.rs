@@ -515,7 +515,7 @@ pub(crate) struct InnerState {
   warm_pool: HashMap<AccountKey, WarmDesktopEntry>,
   #[cfg(desktop)]
   prewarm_failed: HashSet<AccountKey>,
-  #[cfg(desktop)]
+  #[cfg_attr(not(desktop), allow(dead_code))]
   cookie_checked_at: HashMap<AccountKey, u64>,
   #[cfg(desktop)]
   in_flight_group_members: HashMap<AccountKey, usize>,
@@ -1451,7 +1451,6 @@ impl SessionManager {
         warm_pool: HashMap::new(),
         #[cfg(desktop)]
         prewarm_failed: HashSet::new(),
-        #[cfg(desktop)]
         cookie_checked_at: HashMap::new(),
         #[cfg(desktop)]
         in_flight_group_members: HashMap::new(),
